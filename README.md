@@ -1018,53 +1018,133 @@ When a requester submits a certificate request through Keyfactor Command, the pl
 
 #### V2 enrollment flow
 
-Every enrollment follows the flow below, with the reissue call in place of the create call for an SSL/TLS reissue. The plugin checks the request locally first, so a template or request that can never succeed is rejected before any order is placed.
+Enrollment follows one of three flows: an SSL/TLS order, a Private PKI order, or an SSL/TLS reissue. The diagrams show the main path; failure handling is in the notes after them. Every flow starts with local checks, so a template or request that can never succeed is rejected before any order is placed.
+
+##### SSL/TLS
 
 ```mermaid
-flowchart TD
-    A([Enroll requested]) --> B["Log the enrollment intent"]
-    B --> C{"Request passes local checks?<br/>family is ssl or private-pki, CSR present, SignerPlace set for SSL,<br/>Private PKI variant set,<br/>OrganizationNumber set for OV or EV,<br/>valid subscription and notification settings"}
-    C -- No --> X1(["Enrollment rejected, no order placed"])
-    C -- Yes --> D{Private PKI?}
-    D -- Yes --> G0
-    D -- No --> E2["Detect UCC and wildcard from the request:<br/>wildcard domain, UCC template product or extra DNS SANs"]
-    E2 --> G0{"SSL/TLS with V2InlineCsr on?<br/>(Private PKI never)"}
-    G0 -- "No: two-call (V2InlineCsr false, or Private PKI)" --> G["Create the order without a CSR<br/>(Idempotency-Key header, X-Product-Code only if the template sets ProductCode)"]
-    G0 -- "Yes: single call, the default" --> GI["Create the order with the CSR inline, unchanged<br/>(Idempotency-Key header, X-Product-Code only if the template sets ProductCode)"]
-    GI --> GI2{"Create call answered?"}
-    GI2 -- "Rejected by the CA (HTTP 4xx)" --> X5a(["Enrollment fails, no order was created"])
-    GI2 -- "5xx, timeout, or no response" --> X5b(["Enrollment fails with a do-not-resubmit message:<br/>the order may exist and may issue, the next sync imports it"])
-    GI2 -- "Yes, order ID returned" --> M["Track the order"]
-    G --> H["Submit the CSR unchanged<br/>PUT /{family}/{id}/csr"]
-    H --> I{CSR accepted?}
-    I -- "Rejected by the CA (HTTP 4xx)" --> J["Cancel the orphaned order once"]
-    J --> X4(["Failed result carrying the order ID"])
-    I -- "Transport error or timeout" --> K["Track the order"]
-    K --> L{"Still pending-csr?"}
-    L -- Yes --> J
-    L -- "Tracking failed" --> P1(["Pending result with the order ID,<br/>next sync resolves it"])
-    L -- "Moved past pending-csr" --> M
-    I -- Yes --> M
-    M --> M2{Tracking succeeded?}
-    M2 -- No --> P1
-    M2 -- Yes --> N{"SSL order pending, DCV enabled,<br/>and a DNS provider available?"}
-    N -- Yes --> O["Run V2 DCV, then track the order again"]
-    N -- No --> Q
-    O --> Q{Issued?}
-    Q -- Yes --> R["Download the certificate chain"]
-    R --> S{Download succeeded?}
-    S -- Yes --> T(["Issued result with the PEM chain"])
-    S -- No --> U
-    Q -- No --> U{"Order still pending, and DCV did not<br/>already wait inside this call?"}
-    U -- No --> W
-    U -- Yes --> V["Pickup poll<br/>PickupRetries x PickupDelay<br/>track, and download once issued"]
-    V --> W{"Order revoked at the CA<br/>before a certificate was delivered?"}
-    W -- Yes --> X5(["Failed result"])
-    W -- No --> P2(["Issued if the poll found the certificate, failed if the<br/>order was rejected or cancelled, otherwise pending<br/>and picked up by the next sync"])
+sequenceDiagram
+    participant CMD as Keyfactor Command
+    participant Plugin as CERTInext Plugin
+    participant API as CERTInext V2 API
+    participant DNS as DNS Provider
+
+    CMD->>Plugin: Enroll (CSR, template, SANs)
+    Plugin->>Plugin: Check the request locally
+
+    opt OV or EV order
+        Plugin->>API: Check SSL.com organization validation (advisory)
+    end
+
+    alt V2InlineCsr on (the default)
+        Plugin->>API: Create the order with the CSR inline
+    else V2InlineCsr off
+        Plugin->>API: Create the order without a CSR
+        Plugin->>API: Submit the CSR
+    end
+    API-->>Plugin: Order ID
+
+    Plugin->>API: Track the order
+
+    opt Order pending DCV, DCV enabled, DNS provider available
+        Plugin->>API: Get the DCV challenge
+        Plugin->>DNS: Publish the TXT record
+        Plugin->>API: Verify DCV
+        Plugin->>DNS: Remove the TXT record
+        Plugin->>API: Track the order
+    end
+
+    opt Not issued yet, and DCV did not already wait in this call
+        loop PickupRetries × PickupDelay
+            Plugin->>API: Track the order, download the chain once issued
+        end
+    end
+
+    alt Issued
+        Plugin-->>CMD: Issued, PEM chain returned
+    else Rejected, cancelled, or revoked before delivery
+        Plugin-->>CMD: Failed
+    else Still pending
+        Plugin-->>CMD: Pending, the next sync picks it up
+    end
+```
+
+##### Private PKI
+
+Private PKI has no DCV, organization, or subscriber agreement step, and always uses the two-call create.
+
+```mermaid
+sequenceDiagram
+    participant CMD as Keyfactor Command
+    participant Plugin as CERTInext Plugin
+    participant API as CERTInext V2 API
+
+    CMD->>Plugin: Enroll (CSR, hostname, SANs, Private PKI variant)
+    Plugin->>Plugin: Check the request locally
+
+    Plugin->>API: Create the order without a CSR<br/>(hostname, DNS and IP SANs as additionalHosts)
+    API-->>Plugin: Order ID
+    Plugin->>API: Submit the CSR
+
+    Plugin->>API: Track the order
+
+    opt Not issued yet
+        loop PickupRetries × PickupDelay
+            Plugin->>API: Track the order, download the chain once issued
+        end
+    end
+
+    alt Issued
+        Plugin-->>CMD: Issued, PEM chain returned
+    else Rejected, cancelled, or revoked before delivery
+        Plugin-->>CMD: Failed
+    else Still pending
+        Plugin-->>CMD: Pending, the next sync picks it up
+    end
+```
+
+##### SSL/TLS reissue
+
+An SSL/TLS `Reissue`, or a `RenewOrReissue` outside the renewal window, reissues the prior order instead of creating a new one. See [V2 reissue](#v2-reissue) for the details.
+
+```mermaid
+sequenceDiagram
+    participant CMD as Keyfactor Command
+    participant Plugin as CERTInext Plugin
+    participant DB as Gateway Database
+    participant API as CERTInext V2 API
+
+    CMD->>Plugin: Enroll (Reissue or RenewOrReissue, new CSR, PriorCertSN)
+    Plugin->>Plugin: Check the request locally
+    Plugin->>DB: Find the prior order from PriorCertSN
+    DB-->>Plugin: Prior order ID and expiry
+
+    alt Reissue, or the prior certificate expires after the renewal window
+        Plugin->>API: Reissue the prior order<br/>(mode rekey, new CSR, optional revokePrevious)
+        alt Derived order created
+            API-->>Plugin: New order ID (for example 1984857369R001)
+        else CERTInext answers 404 or 422
+            Plugin->>API: Place a new order instead (SSL/TLS flow)
+            API-->>Plugin: New order ID
+        else 5xx or no response
+            Plugin-->>CMD: Failed, do not resubmit<br/>(the derived order may exist, the next sync imports it)
+        end
+    else No PriorCertSN, no matching order, or inside the renewal window
+        Plugin->>API: Place a new order (SSL/TLS flow)
+        API-->>Plugin: New order ID
+    end
+
+    Note over Plugin,API: Unless the reissue failed, the order continues as in the SSL/TLS flow:<br/>track, DCV, pickup, then Issued, Failed, or Pending to Command
 ```
 
 Notes on the V2 flow:
 
+- **Local checks.** The plugin rejects a request that can't succeed before any CA call: the family must be `ssl` or `private-pki`, a CSR must be present, `SignerPlace` must be set for SSL/TLS, a Private PKI template needs a `ProductVariant` of `intranet-ssl` or `igtf-host`, an OV or EV order needs `OrganizationNumber`, and the subscription and notification settings must be valid.
+- **Failures after the order exists.**
+  - **Create call.** A create the CA rejects with HTTP 4xx fails the enrollment and no order exists. A 5xx, timeout, or lost response fails it with a do-not-resubmit message, because the order may exist and may issue; the next sync imports it.
+  - **Submit CSR (two-call flow).** A rejection with HTTP 4xx cancels the orphaned order once and returns failed with the order ID. After a transport error or timeout, the plugin tracks the order first and cancels it only if it is still `pending-csr`. If tracking fails too, it returns pending without cancelling.
+  - **Tracking after create.** If the track call fails, the plugin returns pending with the order ID, and the next sync resolves it.
+- **Pickup poll.** It runs `PickupRetries` × `PickupDelay`, and is skipped when DCV already waited inside the call. The result is issued if the poll found the certificate, failed if the order was rejected or cancelled, and otherwise pending, picked up by the next sync.
 - **Product code.** The spec makes `X-Product-Code` an optional override: CERTInext picks the catalog product itself from the variant, whether the domain is a wildcard (starts with `*.`), and whether `additionalDomains` is non-empty. CERTInext advises sending only the variant, so the plugin sends the header only when the template sets `ProductCode` (or the deprecated `ProfileId`), and sends it as given. The connector's `DefaultProductCode` doesn't affect V2 orders. The create response's `resolvedProductCode` is logged at Information level.
   - **No product-code pre-check.** Enrollment never reads the catalog, with or without `ProductCode`; CERTInext rejects a code it can't use. The order is a wildcard when the domain starts with `*.`. It is multi-domain when the selected product is a UCC product, or when the gateway's SAN list has DNS names beyond the primary domain (its `www.` variant, and a wildcard's bare apex, don't count); those names go out as `additionalDomains`, which is what makes CERTInext choose a UCC product. Command's SAN list is authoritative: a name only in the CSR is ignored (the CSR is still sent unchanged), and the CSR's SANs are used only when the gateway passes no SAN list. This matches the other Keyfactor CA plugins that build a SAN list for their CA.
 - **SSL.com organization validation (OV/EV).** Just before the create call, an OV or EV SSL/TLS order reads the organization's SSL.com validation status, refreshes it once if the order's level isn't validated, and, only when `SslComSubmitOrganization` is on and the organization is ready, submits it (accepting SSL.com's subscriber agreement on its behalf, audit-logged). This step is advisory: any failure or not-validated result logs a warning and the order is placed anyway. See [SSL.com organization validation](#sslcom-organization-validation).
