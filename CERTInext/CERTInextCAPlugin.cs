@@ -793,6 +793,15 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 errors.Add($"'{Constants.Config.SslComAdminEmail}' must be a single email address (for example admin@example.com), or blank.");
             }
 
+            // DcvTxtRecordTemplate is passed to string.Format at DCV time; a malformed template
+            // (for example "{domain}", "{" or "{1}") would throw FormatException there and leave every
+            // DV order pending. Blank is valid: it falls back to the default template.
+            string dcvTemplate = GetStringValue(connectionInfo, Constants.Config.DcvTxtRecordTemplate);
+            if (!IsValidDcvTxtRecordTemplate(dcvTemplate))
+            {
+                errors.Add($"'{Constants.Config.DcvTxtRecordTemplate}' must be a .NET format string that uses {{0}} for the domain name.");
+            }
+
             if (errors.Any())
             {
                 // SOX CC6.1: log the validation failure at Warning so it survives production log filters.
@@ -3173,6 +3182,25 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             if (string.IsNullOrWhiteSpace(text)) return "(none)";
             string sanitized = LogSanitizer.SanitizeCaText(text, _config.LogSensitiveRequestData);
             return sanitized.Length <= 200 ? sanitized : sanitized.Substring(0, 200) + "…";
+        }
+
+        /// <summary>
+        /// True when <paramref name="template"/> is blank (the default template is used) or contains
+        /// <c>{0}</c> and formats a sample domain without throwing.
+        /// </summary>
+        internal static bool IsValidDcvTxtRecordTemplate(string template)
+        {
+            if (string.IsNullOrWhiteSpace(template)) return true;
+            if (!template.Contains("{0}")) return false;
+            try
+            {
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, template, "example.com");
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
         }
 
         private string MaskEmailForLog(string email) =>
@@ -6091,10 +6119,14 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
             try
             {
-                // Phase 1: stage a TXT record for every pending domain. Every failure here is
-                // scoped to the one domain that hit it (logged loudly, then skipped) — never
-                // thrown — so one bad SAN cannot abort DCV for the co-tenant domains on the same
-                // order; a partial failure keeps the rest going.
+                // Phase 1: stage a TXT record for every pending domain. Every anticipated per-domain
+                // failure (GetDcv error, no token, no DNS provider, staging error)
+                // is scoped to the one domain that hit it (logged loudly, then skipped) so one bad
+                // SAN cannot abort DCV for the co-tenant domains on the same order. Anything else
+                // is NOT caught here: cancellation and unexpected exceptions (for example a
+                // FormatException from a malformed DcvTxtRecordTemplate, which
+                // ValidateCAConnectionInfo rejects) reach the outer catch and end DCV for the
+                // whole order.
                 foreach (var d in pendingDomains)
                 {
                     ct.ThrowIfCancellationRequested();
