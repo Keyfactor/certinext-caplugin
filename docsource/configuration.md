@@ -150,7 +150,7 @@ When the connector is saved (and `Enabled` is `true`), the plugin checks only th
 |---|---|---|
 | `IgnoreExpired` | Optional | Skip expired certificates during sync: a report row with a parseable, past `certificateExpiryDate` is skipped, and a row with a missing or unparseable date is kept. Default: `false`. |
 | `PageSize` | Optional | Orders fetched per page during sync. Maximum `100`; larger values are clamped, and 0 or less falls back to 100. Reduce it if sync requests time out. Default: `100`. |
-| `V2SyncLookbackHours` | Optional | Extra hours subtracted from the last-sync time on incremental sync, so a slow order is not missed. Default: `72`. |
+| `V2SyncLookbackHours` | Optional | Extra hours subtracted from the last-sync time on incremental sync, so a slow order is not missed. Maximum `87600` (10 years); larger values are clamped. Default: `72`. |
 | `SyncRecentOrderGraceSeconds` | Optional | A sync (full or incremental) skips pending or issued orders created less than this many seconds ago (plus a 5-second clock margin); the next incremental sync imports them. This keeps a sync that runs during an in-flight enrollment from causing that enrollment to fail with a duplicate key. Held issued orders aren't downloaded; revoked and failed orders, and orders with no usable order date, are never held. `0` disables it. Default: `120`. |
 | `PickupRetries` | Optional | Times `Enroll` polls CERTInext for the certificate after a successful order. `0` disables the wait. Default: `5`. |
 | `PickupDelay` | Optional | Seconds between pickup polls. Default: `10`. |
@@ -200,8 +200,8 @@ DCV needs a DNS provider plugin (for example `azure-azuredns-dnsplugin`) deploye
 |---|---|---|
 | `DcvEnabled` | Optional | Perform DNS-based DCV during enrollment and synchronization. Set to `false` to validate domains another way. Default: `true`. |
 | `DcvTxtRecordTemplate` | Optional | TXT record hostname format; `{0}` is the domain being validated. Not used for domains SSL.com validates, which use SSL.com's own record name. Default: `_emsign-validation.{0}`. |
-| `DcvPropagationDelaySeconds` | Optional | Seconds to wait after publishing the TXT record before asking CERTInext to verify. Default: `30`. |
-| `DcvTimeoutMinutes` | Optional | Maximum minutes for the whole DCV flow before the order is left pending. Can also be set with `CERTINEXT_DCV_TIMEOUT_MINUTES`, which wins when both are set and it is a positive integer. Default: `10`. |
+| `DcvPropagationDelaySeconds` | Optional | Seconds to wait after publishing the TXT record before asking CERTInext to verify. Keep it well below `DcvTimeoutMinutes` x 60, or the DCV deadline expires before verification is requested; 0 or negative uses `30`. Default: `30`. |
+| `DcvTimeoutMinutes` | Optional | Maximum minutes for the whole DCV flow before the order is left pending. Can also be set with `CERTINEXT_DCV_TIMEOUT_MINUTES`, which wins when both are set and it is a positive integer. Maximum `1440` (24 hours); larger values are clamped. Default: `10`. |
 | `DcvSyncMaxOrderAgeHours` | Optional | During sync, only pending DV orders younger than this are driven through DCV. `0` disables the filter. Default: `24`. |
 | `DcvSyncMaxPerPass` | Optional | Maximum pending DV orders driven through DCV per sync pass. `0` disables the cap. Default: `50`. |
 

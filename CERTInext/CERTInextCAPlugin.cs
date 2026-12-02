@@ -361,9 +361,43 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _config.PageSize, _config.IgnoreExpired, _config.SubmitNonDnsSans,
                 effectivePickupRetries, effectivePickupDelay,
                 _config.DcvEnabled, _config.DcvTxtRecordTemplate,
-                _config.DcvPropagationDelaySeconds, _config.DcvTimeoutMinutes,
-                _config.DcvWaitForChallengeSeconds, _config.DcvWaitForIssuanceSeconds,
+                _config.DcvPropagationDelaySeconds, _config.GetEffectiveDcvTimeoutMinutes(),
+                _config.GetEffectiveDcvWaitForChallengeSeconds(), _config.GetEffectiveDcvWaitForIssuanceSeconds(),
                 _domainValidatorFactory != null, _config.LogSensitiveRequestData);
+
+            // Audit trail: a CERTINEXT_DCV_* environment variable silently overrides the connector
+            // config, so record every one that is set (names and numbers only).
+            _config.LogDcvEnvironmentOverrides(_logger);
+
+            if (_config.DcvTimeoutMinutes > Constants.Dcv.MaxTimeoutMinutes)
+            {
+                _logger.LogWarning(
+                    "DcvTimeoutMinutes={Configured} is above the maximum and is clamped to {Max}.",
+                    _config.DcvTimeoutMinutes, Constants.Dcv.MaxTimeoutMinutes);
+            }
+            if (_config.V2SyncLookbackHours > Constants.ApiV2.MaxSyncLookbackHours)
+            {
+                _logger.LogWarning(
+                    "V2SyncLookbackHours={Configured} is above the maximum and is clamped to {Max}.",
+                    _config.V2SyncLookbackHours, Constants.ApiV2.MaxSyncLookbackHours);
+            }
+
+            // A propagation delay at or above the DCV timeout cancels the per-order DCV deadline
+            // during the delay: the TXT record is staged and removed and verify is never requested.
+            if (_config.DcvEnabled)
+            {
+                int effectiveDelay = _config.GetEffectiveDcvPropagationDelaySeconds();
+                int effectiveTimeout = _config.GetEffectiveDcvTimeoutMinutes();
+                if (CERTInextConfig.IsPropagationDelayAtOrAboveTimeout(effectiveDelay, effectiveTimeout))
+                {
+                    _logger.LogWarning(
+                        "DcvPropagationDelaySeconds (effective {DelaySeconds}s) is at or above the DCV timeout " +
+                        "({TimeoutMinutes} min = {TimeoutSeconds}s). The DCV deadline expires during the delay, so " +
+                        "CERTInext is never asked to verify and DV orders stay pending. Set the delay well below " +
+                        "DcvTimeoutMinutes x 60.",
+                        effectiveDelay, effectiveTimeout, effectiveTimeout * 60);
+                }
+            }
 
             // SOC2 CC7.1: surface silent functional downgrades. If DCV is enabled in
             // config but no factory was injected (e.g. v3.2 gateway host), DCV will be
@@ -3692,9 +3726,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             string from = null;
             if (!fullSync && lastSync.HasValue)
             {
-                int lookbackHours = _config.V2SyncLookbackHours > 0
-                    ? _config.V2SyncLookbackHours
-                    : Constants.ApiV2.DefaultSyncLookbackHours;
+                // Clamped to MaxSyncLookbackHours: a huge value would make AddHours throw here,
+                // before the try/finally that calls CompleteAdding.
+                int lookbackHours = _config.GetEffectiveV2SyncLookbackHours();
                 DateTime effectiveFrom = lastSync.Value.ToUniversalTime().AddHours(-lookbackHours);
                 from = effectiveFrom.ToString("yyyy-MM-dd");
             }
@@ -5747,6 +5781,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
             // Enroll and GetSingleRecord get a cache for this one call; a sync pass passes its own.
             domainLookups ??= NewDomainLookupCache();
+
+            // Audit: record the effective DCV deadline for this order (it may come from
+            // CERTINEXT_DCV_TIMEOUT_MINUTES rather than the connector config), as V1 does.
+            _logger.LogInformation(
+                "Starting V2 DCV for order {OrderId}. DcvTimeoutMinutes={Timeout}",
+                orderId, _config.GetEffectiveDcvTimeoutMinutes());
 
             try
             {

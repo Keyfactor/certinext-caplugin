@@ -286,14 +286,14 @@
                 },
                 {
                     "name": "DcvPropagationDelaySeconds",
-                    "description": "OPTIONAL: Seconds to wait after publishing the DNS TXT record before asking CERTInext to verify it. Increase for zones with slow propagation. Default: 30.",
+                    "description": "OPTIONAL: Seconds to wait after publishing the DNS TXT record before asking CERTInext to verify it. Increase for zones with slow propagation, but keep it well below DcvTimeoutMinutes x 60. 0 or negative uses 30. Default: 30.",
                     "required": "Optional",
                     "example": "30",
                     "default": "30"
                 },
                 {
                     "name": "DcvTimeoutMinutes",
-                    "description": "OPTIONAL: Maximum minutes for the entire DCV flow (DNS publish + propagation + verify) for one order before it is abandoned and left pending. Can also be set via the CERTINEXT_DCV_TIMEOUT_MINUTES environment variable; the env var takes precedence when both are set. Default: 10.",
+                    "description": "OPTIONAL: Maximum minutes for the entire DCV flow (DNS publish + propagation + verify) for one order before it is abandoned and left pending. Can also be set via the CERTINEXT_DCV_TIMEOUT_MINUTES environment variable; the env var takes precedence when both are set. Maximum: 1440; larger values are clamped. Default: 10.",
                     "required": "Optional",
                     "example": "10",
                     "default": "10"
@@ -335,7 +335,7 @@
                 },
                 {
                     "name": "V2SyncLookbackHours",
-                    "description": "OPTIONAL (V2 only): Hours subtracted from the last-sync time on incremental sync, so an order created earlier but issued later is not missed. Default: 72.",
+                    "description": "OPTIONAL (V2 only): Hours subtracted from the last-sync time on incremental sync, so an order created earlier but issued later is not missed. Maximum: 87600; larger values are clamped. Default: 72.",
                     "required": "Optional",
                     "example": "72",
                     "default": "72"
