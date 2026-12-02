@@ -217,6 +217,7 @@ DCV needs a DNS provider plugin (for example `azure-azuredns-dnsplugin`) deploye
 - **Use it briefly:** turn it on only while verifying a new deployment (to confirm exactly what was sent to the CA), then turn it off.
 - **When `false`:** personal-data fields are redacted. Emails are masked but keep their domain (for example `j***@example.com`), including email addresses in CERTInext error text, and the enrollment log line omits the requester name.
 - **SANs:** `rfc822Name` values in log lines are masked the same way, and URI SANs have their userinfo and `mailto:` addresses masked. DNS and IP SANs are always logged in full.
+- **Subject:** the CSR subject DN is logged, except that email-shaped values (for example `E=` or `emailAddress=`) are masked the same way. CN, O and the other attributes are logged in full.
 - **Payload dumps:** full request and response payloads are written only at Trace level.
 - **Credentials:** the OAuth client secret, OAuth access and refresh tokens, access keys, passwords, and `Authorization` headers are redacted from logged payloads whatever this setting is. The token endpoint's response body is never logged.
 

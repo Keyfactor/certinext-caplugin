@@ -1039,7 +1039,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "EnrollmentType={EnrollmentType}, RequestFormat={RequestFormat}, Subject={Subject}, " +
                     "ProfileId={ProfileId}, SANs={SANs}, " +
                     "RequesterName={RequesterName}, RequesterEmail={RequesterEmail}",
-                    enrollmentType, requestFormat, LogSanitizer.Strip(subject),
+                    enrollmentType, requestFormat, LogSubject(subject),
                     ep.ProfileId, sanSummary,
                     LogSanitizer.Strip(ep.RequesterName), LogSanitizer.Strip(ep.RequesterEmail));
             }
@@ -1050,7 +1050,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "EnrollmentType={EnrollmentType}, RequestFormat={RequestFormat}, Subject={Subject}, " +
                     "ProfileId={ProfileId}, SANs={SANs}, " +
                     "RequesterEmail={RequesterEmail}",
-                    enrollmentType, requestFormat, LogSanitizer.Strip(subject),
+                    enrollmentType, requestFormat, LogSubject(subject),
                     ep.ProfileId, sanSummary,
                     LogSanitizer.MaskEmail(LogSanitizer.Strip(ep.RequesterEmail)));
             }
@@ -1059,7 +1059,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogError(
                     "Enrollment rejected — ProfileId parameter is missing. Subject={Subject}, EnrollmentType={EnrollmentType}",
-                    LogSanitizer.Strip(subject), enrollmentType);
+                    LogSubject(subject), enrollmentType);
                 throw new Exception($"Template parameter '{Constants.EnrollmentParam.ProfileId}' is required.");
             }
 
@@ -1087,7 +1087,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     default:
                         _logger.LogError(
                             "Enrollment rejected — unsupported enrollment type. EnrollmentType={EnrollmentType}, Subject={Subject}",
-                            enrollmentType, LogSanitizer.Strip(subject));
+                            enrollmentType, LogSubject(subject));
                         throw new NotSupportedException($"Enrollment type '{enrollmentType}' is not supported.");
                 }
             }
@@ -1100,7 +1100,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "SerialNumber={SerialNumber}, Subject={Subject}, ProfileId={ProfileId}",
                 enrollmentType, result.CARequestID, result.Status,
                 result.Certificate != null ? ExtractSerialFromPem(result.Certificate) : "(pending)",
-                LogSanitizer.Strip(subject), ep.ProfileId);
+                LogSubject(subject), ep.ProfileId);
             _logger.MethodExit(LogLevel.Debug);
             return result;
         }
@@ -1231,7 +1231,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _logger.LogWarning(
                     "Revocation skipped — certificate is already revoked. " +
                     "CARequestID={Id}, HexSerialNumber={Serial}, Subject={Subject}",
-                    caRequestID, hexSerialNumber, LogSanitizer.Strip(current.Subject));
+                    caRequestID, hexSerialNumber, LogSubject(current.Subject));
                 return (int)EndEntityStatus.REVOKED;
             }
 
@@ -1260,7 +1260,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "Revocation complete. " +
                 "CARequestID={Id}, HexSerialNumber={Serial}, Subject={Subject}, " +
                 "ReasonCode={ReasonCode}, ReasonString={ReasonString}",
-                caRequestID, hexSerialNumber, LogSanitizer.Strip(current.Subject),
+                caRequestID, hexSerialNumber, LogSubject(current.Subject),
                 revocationReason, reasonString);
             _logger.MethodExit(LogLevel.Debug);
             return (int)EndEntityStatus.REVOKED;
@@ -1504,7 +1504,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                                 _logger.LogDebug(
                                     "Sync: refetched order Id={Id} — status={Status}, certBytes={Bytes}, subject={Subject}.",
                                     current.Id, status, current.Certificate?.Length ?? 0,
-                                    LogSanitizer.Strip(current.Subject));
+                                    LogSubject(current.Subject));
                             }
                             catch (Exception fetchEx)
                             {
@@ -1565,7 +1565,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                         _logger.LogDebug(
                             "Sync emit: CARequestID={Id}, Status={Status}, CertBytes={CertBytes}, Subject={Subject}",
                             record.CARequestID, record.Status, record.Certificate?.Length ?? 0,
-                            LogSanitizer.Strip(current.Subject));
+                            LogSubject(current.Subject));
 
                         blockingBuffer.Add(record, cancelToken);
                         synced++;
@@ -2349,7 +2349,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                         "Types=[{Types}], Subject={Subject}",
                         nonDnsSans.Count,
                         string.Join(", ", nonDnsSans.Select(s => s.Type).Distinct(StringComparer.OrdinalIgnoreCase)),
-                        LogSanitizer.Strip(subject));
+                        LogSubject(subject));
                 }
 
                 additionalDomains = resolvedSans?
@@ -2871,7 +2871,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             _logger.LogInformation(
                 "V2 reissue probe — read PriorCertSN from EnrollmentProductInfo. EnrollmentType={EnrollmentType}, " +
                 "Subject={Subject}, PriorCertSN={PriorCertSN}, RenewalWindowDays={WindowDays}",
-                enrollmentType, LogSanitizer.Strip(subject), priorCertSn ?? "(none)", ep.RenewalWindowDays);
+                enrollmentType, LogSubject(subject), priorCertSn ?? "(none)", ep.RenewalWindowDays);
 
             const string fallback = "a new order was placed instead of a reissue";
             if (string.IsNullOrWhiteSpace(priorCertSn) || _certificateDataReader == null)
@@ -3143,6 +3143,13 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
         private string MaskEmailForLog(string email) =>
             _config.LogSensitiveRequestData ? LogSanitizer.Strip(email) : LogSanitizer.MaskEmail(email);
+
+        /// <summary>
+        /// A subject DN for a log line: control characters stripped and, unless
+        /// <c>LogSensitiveRequestData</c> is on, email-shaped values masked. CN/O stay readable.
+        /// </summary>
+        private string LogSubject(string subject) =>
+            LogSanitizer.FormatSubject(subject, _config?.LogSensitiveRequestData ?? false);
 
         /// <summary>
         /// The signer values for, and the per-order "already attempted" memory of, the V2
@@ -4763,7 +4770,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             _logger.LogInformation(
                 "Renewal/reissue probe — read PriorCertSN from EnrollmentProductInfo. " +
                 "Subject={Subject}, PriorCertSN={PriorCertSN}, RenewalWindowDays={WindowDays}",
-                LogSanitizer.Strip(subject), string.IsNullOrWhiteSpace(priorCertSn) ? "(none)" : priorCertSn,
+                LogSubject(subject), string.IsNullOrWhiteSpace(priorCertSn) ? "(none)" : priorCertSn,
                 ep.RenewalWindowDays);
 
             if (string.IsNullOrWhiteSpace(priorCertSn))
@@ -4772,7 +4779,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 // production log filters and are available for anomaly detection.
                 _logger.LogInformation(
                     "Renewal/reissue has no PriorCertSN — treating as new enrollment. Subject={Subject}",
-                    LogSanitizer.Strip(subject));
+                    LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
 
@@ -4793,7 +4800,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogInformation(
                     "CARequestID for serial '{SN}' is empty — falling back to new enrollment. Subject={Subject}",
-                    priorCertSn, LogSanitizer.Strip(subject));
+                    priorCertSn, LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
 
@@ -4842,7 +4849,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _logger.LogInformation(
                     "Renewal via CERTInext renew API started. " +
                     "PriorCARequestID={PriorId}, Subject={Subject}, ProfileId={ProfileId}",
-                    priorCaRequestId, LogSanitizer.Strip(subject), ep.ProfileId);
+                    priorCaRequestId, LogSubject(subject), ep.ProfileId);
 
                 var renewReq = new RenewCertificateRequest
                 {
@@ -4894,7 +4901,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogInformation(
                     "Certificate '{Id}' is outside the renewal window ({Window} days) — issuing new certificate. Subject={Subject}",
-                    priorCaRequestId, ep.RenewalWindowDays, LogSanitizer.Strip(subject));
+                    priorCaRequestId, ep.RenewalWindowDays, LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
         }
@@ -7594,14 +7601,14 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "and were not submitted (ASN.1 GeneralName tag(s): {Tags}). CERTInext's " +
                     "additionalDomains field carries domain names only, so these cannot appear on the " +
                     "issued certificate. Remove them from the CSR if they are required. Subject={Subject}",
-                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSanitizer.Strip(subject));
+                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSubject(subject));
             }
 
             if (result.Count == 0)
             {
                 _logger.LogDebug(
                     "No SANs supplied by the gateway and none found in the CSR — submitting the order " +
-                    "with domainName only. Subject={Subject}", LogSanitizer.Strip(subject));
+                    "with domainName only. Subject={Subject}", LogSubject(subject));
                 return null;
             }
 
@@ -7651,7 +7658,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "SubmitNonDnsSans is false: {Sans}. The order will issue, but the certificate will " +
                     "NOT contain these names. Set SubmitNonDnsSans back to true to submit them and have " +
                     "CERTInext surface the problem instead. Subject={Subject}",
-                    nonDns.Count, FormatSans(nonDns), LogSanitizer.Strip(subject));
+                    nonDns.Count, FormatSans(nonDns), LogSubject(subject));
 
                 result = result
                     .Where(s => string.Equals(s.Type, "dns", StringComparison.OrdinalIgnoreCase))
@@ -7676,7 +7683,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "Resolved {Total} SAN(s) for submission. FromGatewayRequest={FromGateway}, " +
                 "AddedFromCsrFallback={FromCsr}, Sans={Sans}, Subject={Subject}",
                 result.Count, fromGatewayKept, fromCsrKept, FormatSans(result),
-                LogSanitizer.Strip(subject));
+                LogSubject(subject));
 
             if (fromCsrKept > 0)
             {
@@ -7687,7 +7694,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "Command supplied no SAN data for this enrollment; {Count} SAN(s) present in the CSR " +
                     "have been added to the order instead. Review the enrollment pattern / template SAN " +
                     "configuration. Subject={Subject}",
-                    fromCsrKept, LogSanitizer.Strip(subject));
+                    fromCsrKept, LogSubject(subject));
             }
 
             if (nonDns.Count > 0)
@@ -7702,7 +7709,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "purpose: a visible failure is preferable to a certificate issued without names the " +
                     "subscriber requested. Remove them from the CSR or the enrollment pattern if the " +
                     "order should proceed. Subject={Subject}",
-                    nonDns.Count, FormatSans(nonDns), LogSanitizer.Strip(subject));
+                    nonDns.Count, FormatSans(nonDns), LogSubject(subject));
             }
 
             return result;
@@ -7808,7 +7815,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "address and were not submitted (ASN.1 GeneralName tag(s): {Tags}). V2 private-pki " +
                     "additionalHosts carries DNS names and IPv4/IPv6 addresses only, so these cannot appear " +
                     "on the issued certificate. Subject={Subject}",
-                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSanitizer.Strip(subject));
+                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSubject(subject));
             }
 
             bool IsHostType(SanEntry s) =>
@@ -7842,7 +7849,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "Command supplied no SAN data for this enrollment; {Count} SAN(s) present in the CSR " +
                     "have been added to the private-pki order's additionalHosts instead. Review the " +
                     "enrollment pattern / template SAN configuration. Subject={Subject}",
-                    hosts.Count, LogSanitizer.Strip(subject));
+                    hosts.Count, LogSubject(subject));
             }
 
             return hosts.Count == 0 ? null : hosts;
