@@ -161,6 +161,64 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
                 .WithMessage("*ApiUrl*required*");
         }
 
+        [Theory]
+        [InlineData("_emsign-validation.{0}", true)]   // the default
+        [InlineData("_acme.{0}.", true)]
+        [InlineData("", true)]                          // blank falls back to the default
+        [InlineData("   ", true)]
+        [InlineData(null, true)]
+        [InlineData("_x.{domain}", false)]
+        [InlineData("_x.{", false)]
+        [InlineData("_x.{1}", false)]
+        [InlineData("_x.{0}.{1}", false)]
+        [InlineData("_x.example.com", false)]          // no placeholder
+        [InlineData("_x.{0}}", false)]
+        public void IsValidDcvTxtRecordTemplate_Cases(string template, bool expected)
+        {
+            CERTInextCAPlugin.IsValidDcvTxtRecordTemplate(template).Should().Be(expected);
+        }
+
+        [Theory]
+        [InlineData("_x.{domain}")]
+        [InlineData("_x.{")]
+        [InlineData("_x.{1}")]
+        [InlineData("_x.example.com")]
+        public async Task ValidateCAConnectionInfo_Throws_WhenDcvTxtRecordTemplateIsMalformed(string template)
+        {
+            var plugin = BuildPlugin(NewMock().Object);
+            var info = new Dictionary<string, object>
+            {
+                ["AuthMode"] = "ApiKey",
+                ["ApiKey"] = "some-key",
+                ["DcvTxtRecordTemplate"] = template
+            };
+
+            Func<Task> act = () => plugin.ValidateCAConnectionInfo(info);
+
+            await act.Should().ThrowAsync<AnyCAValidationException>()
+                .WithMessage("*'DcvTxtRecordTemplate' must be a .NET format string that uses {0} for the domain name.*");
+        }
+
+        [Theory]
+        [InlineData("_emsign-validation.{0}")]
+        [InlineData("")]
+        public async Task ValidateCAConnectionInfo_AcceptsValidOrBlankDcvTxtRecordTemplate(string template)
+        {
+            // ApiUrl is missing so validation still fails, but not on the template.
+            var plugin = BuildPlugin(NewMock().Object);
+            var info = new Dictionary<string, object>
+            {
+                ["AuthMode"] = "ApiKey",
+                ["ApiKey"] = "some-key",
+                ["DcvTxtRecordTemplate"] = template
+            };
+
+            Func<Task> act = () => plugin.ValidateCAConnectionInfo(info);
+
+            var ex = await act.Should().ThrowAsync<AnyCAValidationException>();
+            ex.Which.Message.Should().NotContain("DcvTxtRecordTemplate");
+        }
+
         [Fact]
         public async Task ValidateCAConnectionInfo_Throws_WhenApiUrlIsNotUri()
         {

@@ -271,7 +271,10 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.API.V2
         [JsonPropertyName("softMissing")]
         public List<string> SoftMissing { get; set; }
 
-        /// <summary>Echo of the organization's current values; never read or logged by the plugin.</summary>
+        /// <summary>
+        /// Echo of the organization's current values. The plugin never reads it. It appears only in the
+        /// Trace-level response body dump, where personal fields are redacted by exact key name only.
+        /// </summary>
         [JsonExtensionData]
         public Dictionary<string, JsonElement> ExtensionData { get; set; }
     }

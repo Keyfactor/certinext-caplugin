@@ -29,13 +29,57 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Models
     /// </summary>
     internal static class LogSanitizer
     {
+        /// <summary>
+        /// Escapes every control character (<see cref="char.IsControl(char)"/>: C0, DEL and C1,
+        /// including NEL) plus the Unicode line and paragraph separators U+2028 and U+2029, so the
+        /// value cannot start a new log line. <c>\r</c>, <c>\n</c> and <c>\t</c> keep their short
+        /// spellings; every other escaped character is rendered as <c>\uXXXX</c>. The output holds only
+        /// printable characters, so <c>Strip</c> is idempotent. Returns the same instance when nothing
+        /// needs escaping.
+        /// </summary>
         internal static string Strip(string value)
         {
             if (string.IsNullOrEmpty(value)) return value;
-            return value
-                .Replace("\r", "\\r")
-                .Replace("\n", "\\n")
-                .Replace("\t", "\\t");
+
+            int first = -1;
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (NeedsEscape(value[i])) { first = i; break; }
+            }
+            if (first < 0) return value;
+
+            var sb = new System.Text.StringBuilder(value.Length + 16);
+            sb.Append(value, 0, first);
+            for (int i = first; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (!NeedsEscape(c)) { sb.Append(c); continue; }
+                switch (c)
+                {
+                    case '\r': sb.Append("\\r"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        sb.Append("\\u").Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static bool NeedsEscape(char c) => char.IsControl(c) || c == '\u2028' || c == '\u2029';
+
+        /// <summary>
+        /// Returns a CSR subject DN as it should appear in a log line. With
+        /// <paramref name="logSensitiveRequestData"/> on, the subject is only <see cref="Strip"/>ped.
+        /// Off, email-shaped values (<c>E=</c>, <c>emailAddress=</c>, or any other email-shaped token)
+        /// are masked via <see cref="MaskEmailsInText"/> first; CN, O and the other attributes are kept
+        /// as-is because they are audit fields. Null passes through.
+        /// </summary>
+        internal static string FormatSubject(string subject, bool logSensitiveRequestData)
+        {
+            if (string.IsNullOrEmpty(subject)) return subject;
+            return logSensitiveRequestData ? Strip(subject) : Strip(MaskEmailsInText(subject));
         }
 
         /// <summary>
@@ -67,16 +111,18 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Models
         /// <summary>
         /// Prepares CA-supplied error text (V1 <c>meta.errorMessage</c> / legacy <c>message</c>, V2
         /// problem+json <c>title</c>/<c>detail</c>/<c>errors[]</c>) for a log line or an exception
-        /// message. With <paramref name="logSensitiveRequestData"/> on the text is returned
-        /// unchanged. Off, email-shaped tokens are masked via <see cref="MaskEmail"/> (CERTInext may
-        /// echo a submitted request value in its error text) and CR/LF/tab are neutralized via
-        /// <see cref="Strip"/>; everything else (codes, field names, reasons) is kept word for word.
+        /// message. Control characters are always neutralized via <see cref="Strip"/>, whatever the
+        /// flag. With <paramref name="logSensitiveRequestData"/> on, nothing else changes. Off,
+        /// email-shaped tokens are also masked via <see cref="MaskEmail"/> (CERTInext may echo a
+        /// submitted request value in its error text); everything else (codes, field names, reasons)
+        /// is kept word for word.
         /// Names and phone numbers in free text are not detected. Null passes through.
         /// Rate-limit detection must be given the raw text, not this output.
         /// </summary>
         internal static string SanitizeCaText(string text, bool logSensitiveRequestData)
         {
-            if (logSensitiveRequestData || string.IsNullOrEmpty(text)) return text;
+            if (string.IsNullOrEmpty(text)) return text;
+            if (logSensitiveRequestData) return Strip(text);
             string masked = MaskEmailsInText(text);
             return masked == WithheldCaText ? masked : Strip(masked);
         }

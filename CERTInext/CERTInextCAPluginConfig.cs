@@ -344,7 +344,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                                $"{Constants.Pickup.MaxEnrollmentCallBudgetSeconds}). Command fails an enrollment still " +
                                $"running at its Workflow Step Run Timeout application setting (60 s by default), even " +
                                $"though the order exists at CERTInext. If you raise that setting, set this about 10 s " +
-                               $"lower. Order and reissue calls already in flight are never cut short. Default: " +
+                               $"lower. Order and reissue calls already in flight are never cut short. An enrollment " +
+                               $"that runs DNS-01 DCV inline is bounded by DcvTimeoutMinutes, not by this budget, so " +
+                               $"Command can still time out first. Default: " +
                                $"{Constants.Pickup.DefaultEnrollmentCallBudgetSeconds}.",
                     Hidden = false,
                     DefaultValue = Constants.Pickup.DefaultEnrollmentCallBudgetSeconds,
@@ -373,7 +375,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 [Constants.Config.DcvPropagationDelaySeconds] = new PropertyConfigInfo
                 {
                     Comments = "OPTIONAL: Seconds to wait after publishing the DNS TXT record before asking CERTInext " +
-                               "to verify it. Increase for zones with slow propagation. Default: 30.",
+                               "to verify it. Increase for zones with slow propagation, but keep it well below " +
+                               "DcvTimeoutMinutes x 60. 0 or negative uses 30. Default: 30.",
                     Hidden = false,
                     DefaultValue = 30,
                     Type = "Number"
@@ -382,7 +385,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 {
                     Comments = $"OPTIONAL: Maximum minutes to wait for the entire DCV flow (DNS publish + propagation + verify) " +
                                $"before timing out the enrollment. Can also be set via the {Constants.Config.DcvTimeoutMinutesEnvVar} " +
-                               $"environment variable; the env var takes precedence when both are set. Default: 10.",
+                               $"environment variable; the env var takes precedence when both are set. Maximum: " +
+                               $"{Constants.Dcv.MaxTimeoutMinutes}; larger values are clamped. Default: 10.",
                     Hidden = false,
                     DefaultValue = 10,
                     Type = "Number"
@@ -441,7 +445,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 [Constants.Config.V2SyncLookbackHours] = new PropertyConfigInfo
                 {
                     Comments = $"OPTIONAL (V2 only): Hours subtracted from the last-sync time on incremental sync, so an " +
-                               $"order created earlier but issued later is not missed. Default: " +
+                               $"order created earlier but issued later is not missed. Maximum: " +
+                               $"{Constants.ApiV2.MaxSyncLookbackHours}; larger values are clamped. Default: " +
                                $"{Constants.ApiV2.DefaultSyncLookbackHours}.",
                     Hidden = false,
                     DefaultValue = Constants.ApiV2.DefaultSyncLookbackHours,
@@ -1138,8 +1143,72 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
         {
             var env = System.Environment.GetEnvironmentVariable(Constants.Config.DcvTimeoutMinutesEnvVar);
             if (!string.IsNullOrEmpty(env) && int.TryParse(env, out int envVal) && envVal > 0)
-                return envVal;
-            return DcvTimeoutMinutes > 0 ? DcvTimeoutMinutes : 10;
+                return System.Math.Min(envVal, Constants.Dcv.MaxTimeoutMinutes);
+            return DcvTimeoutMinutes > 0 ? System.Math.Min(DcvTimeoutMinutes, Constants.Dcv.MaxTimeoutMinutes) : 10;
+        }
+
+        /// <summary>
+        /// Effective incremental-sync lookback in hours: the default when 0 or negative, otherwise
+        /// clamped to <see cref="Constants.ApiV2.MaxSyncLookbackHours"/>.
+        /// </summary>
+        public int GetEffectiveV2SyncLookbackHours()
+            => V2SyncLookbackHours > 0
+                ? System.Math.Min(V2SyncLookbackHours, Constants.ApiV2.MaxSyncLookbackHours)
+                : Constants.ApiV2.DefaultSyncLookbackHours;
+
+        /// <summary>
+        /// Effective seconds between publishing the TXT record and asking CERTInext to verify it:
+        /// the configured value, or <see cref="Constants.Dcv.DefaultPropagationDelaySeconds"/> when
+        /// 0 or negative (the same rule the DCV flows apply).
+        /// </summary>
+        public int GetEffectiveDcvPropagationDelaySeconds()
+            => DcvPropagationDelaySeconds > 0 ? DcvPropagationDelaySeconds : Constants.Dcv.DefaultPropagationDelaySeconds;
+
+        /// <summary>
+        /// True when the effective propagation delay is at or above the effective DCV timeout, so
+        /// the per-order DCV deadline expires during the delay and verification is never requested.
+        /// </summary>
+        internal static bool IsPropagationDelayAtOrAboveTimeout(int propagationDelaySeconds, int timeoutMinutes)
+            => (long)propagationDelaySeconds >= (long)timeoutMinutes * 60L;
+
+        /// <summary>
+        /// Writes one Warning per <c>CERTINEXT_DCV_*</c> environment variable that is set: either the
+        /// override in effect (variable name, effective value, connector config value), or that the
+        /// value is unparsable or out of range and is ignored. Only variable names and numbers are
+        /// logged, never the raw variable text. Nothing is logged when no variable is set.
+        /// </summary>
+        internal void LogDcvEnvironmentOverrides(Microsoft.Extensions.Logging.ILogger logger)
+        {
+            if (logger == null) return;
+            ReportDcvEnvOverride(logger, Constants.Config.DcvTimeoutMinutesEnvVar,
+                DcvTimeoutMinutes, GetEffectiveDcvTimeoutMinutes(), v => v > 0);
+            ReportDcvEnvOverride(logger, Constants.Config.DcvWaitForChallengeSecondsEnvVar,
+                DcvWaitForChallengeSeconds, GetEffectiveDcvWaitForChallengeSeconds(), v => v >= 0);
+            ReportDcvEnvOverride(logger, Constants.Config.DcvWaitForIssuanceSecondsEnvVar,
+                DcvWaitForIssuanceSeconds, GetEffectiveDcvWaitForIssuanceSeconds(), v => v >= 0);
+        }
+
+        private static void ReportDcvEnvOverride(
+            Microsoft.Extensions.Logging.ILogger logger, string variable, int configValue, int effectiveValue,
+            System.Func<int, bool> accepted)
+        {
+            string raw = System.Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrEmpty(raw)) return;
+
+            if (int.TryParse(raw, out int parsed) && accepted(parsed))
+            {
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger,
+                    "DCV environment override in effect: {Variable} sets the effective value to {EffectiveValue} " +
+                    "(connector config value {ConfigValue}).",
+                    variable, effectiveValue, configValue);
+            }
+            else
+            {
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger,
+                    "DCV environment variable {Variable} is set but unparsable or out of range and is ignored. " +
+                    "Effective value {EffectiveValue} (connector config value {ConfigValue}).",
+                    variable, effectiveValue, configValue);
+            }
         }
 
         /// <summary>

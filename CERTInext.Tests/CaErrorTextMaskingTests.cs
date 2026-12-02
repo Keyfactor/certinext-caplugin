@@ -25,7 +25,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
     /// CA-supplied error text (<c>meta.errorMessage</c> / legacy <c>message</c>) may echo a request
     /// value such as an email. With <c>LogSensitiveRequestData</c> off, email-shaped tokens are masked
     /// (via <c>MaskEmail</c>) and CR/LF stripped in both the log line and the exception message that
-    /// Command stores; the rest of the text is preserved. With the flag on the text is verbatim.
+    /// Command stores; the rest of the text is preserved. With the flag on, emails are kept but control characters are still stripped.
     /// All data is synthetic.
     /// </summary>
     [Collection(LoggingStateCollection.Name)]
@@ -63,10 +63,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
         }
 
         [Fact]
-        public void SanitizeCaText_FlagOn_IsVerbatim()
+        public void SanitizeCaText_FlagOn_KeepsEmailButStripsControlCharacters()
         {
+            // CR/LF neutralisation is not tied to the privacy flag: with the flag on the email is kept
+            // but the text is still stripped, so CA text cannot forge a log line.
             string text = "Bad " + Email + "\r\nline two";
-            LogSanitizer.SanitizeCaText(text, true).Should().Be(text);
+            LogSanitizer.SanitizeCaText(text, true).Should().Be("Bad " + Email + "\\r\\nline two");
         }
 
         [Fact]

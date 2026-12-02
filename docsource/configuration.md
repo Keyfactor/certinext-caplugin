@@ -150,7 +150,7 @@ When the connector is saved (and `Enabled` is `true`), the plugin checks only th
 |---|---|---|
 | `IgnoreExpired` | Optional | Skip expired certificates during sync: a report row with a parseable, past `certificateExpiryDate` is skipped, and a row with a missing or unparseable date is kept. Default: `false`. |
 | `PageSize` | Optional | Orders fetched per page during sync. Maximum `100`; larger values are clamped, and 0 or less falls back to 100. Reduce it if sync requests time out. Default: `100`. |
-| `V2SyncLookbackHours` | Optional | Extra hours subtracted from the last-sync time on incremental sync, so a slow order is not missed. Default: `72`. |
+| `V2SyncLookbackHours` | Optional | Extra hours subtracted from the last-sync time on incremental sync, so a slow order is not missed. Maximum `87600` (10 years); larger values are clamped. Default: `72`. |
 | `SyncRecentOrderGraceSeconds` | Optional | A sync (full or incremental) skips pending or issued orders created less than this many seconds ago (plus a 5-second clock margin); the next incremental sync imports them. This keeps a sync that runs during an in-flight enrollment from causing that enrollment to fail with a duplicate key. Held issued orders aren't downloaded; revoked and failed orders, and orders with no usable order date, are never held. `0` disables it. Default: `120`. |
 | `PickupRetries` | Optional | Times `Enroll` polls CERTInext for the certificate after a successful order. `0` disables the wait. Default: `5`. |
 | `PickupDelay` | Optional | Seconds between pickup polls. Default: `10`. |
@@ -200,8 +200,8 @@ DCV needs a DNS provider plugin (for example `azure-azuredns-dnsplugin`) deploye
 |---|---|---|
 | `DcvEnabled` | Optional | Perform DNS-based DCV during enrollment and synchronization. Set to `false` to validate domains another way. Default: `true`. |
 | `DcvTxtRecordTemplate` | Optional | TXT record hostname format; `{0}` is the domain being validated. Not used for domains SSL.com validates, which use SSL.com's own record name. Default: `_emsign-validation.{0}`. |
-| `DcvPropagationDelaySeconds` | Optional | Seconds to wait after publishing the TXT record before asking CERTInext to verify. Default: `30`. |
-| `DcvTimeoutMinutes` | Optional | Maximum minutes for the whole DCV flow before the order is left pending. Can also be set with `CERTINEXT_DCV_TIMEOUT_MINUTES`, which wins when both are set and it is a positive integer. Default: `10`. |
+| `DcvPropagationDelaySeconds` | Optional | Seconds to wait after publishing the TXT record before asking CERTInext to verify. Keep it well below `DcvTimeoutMinutes` x 60, or the DCV deadline expires before verification is requested; 0 or negative uses `30`. Default: `30`. |
+| `DcvTimeoutMinutes` | Optional | Maximum minutes for the whole DCV flow before the order is left pending. Can also be set with `CERTINEXT_DCV_TIMEOUT_MINUTES`, which wins when both are set and it is a positive integer. Maximum `1440` (24 hours); larger values are clamped. Default: `10`. |
 | `DcvSyncMaxOrderAgeHours` | Optional | During sync, only pending DV orders younger than this are driven through DCV. `0` disables the filter. Default: `24`. |
 | `DcvSyncMaxPerPass` | Optional | Maximum pending DV orders driven through DCV per sync pass. `0` disables the cap. Default: `50`. |
 
@@ -217,6 +217,7 @@ DCV needs a DNS provider plugin (for example `azure-azuredns-dnsplugin`) deploye
 - **Use it briefly:** turn it on only while verifying a new deployment (to confirm exactly what was sent to the CA), then turn it off.
 - **When `false`:** personal-data fields are redacted. Emails are masked but keep their domain (for example `j***@example.com`), including email addresses in CERTInext error text, and the enrollment log line omits the requester name.
 - **SANs:** `rfc822Name` values in log lines are masked the same way, and URI SANs have their userinfo and `mailto:` addresses masked. DNS and IP SANs are always logged in full.
+- **Subject:** the CSR subject DN is logged, except that email-shaped values (for example `E=` or `emailAddress=`) are masked the same way. CN, O and the other attributes are logged in full.
 - **Payload dumps:** full request and response payloads are written only at Trace level.
 - **Credentials:** the OAuth client secret, OAuth access and refresh tokens, access keys, passwords, and `Authorization` headers are redacted from logged payloads whatever this setting is. The token endpoint's response body is never logged.
 
@@ -326,7 +327,7 @@ CERTInext advises sending only the variant and leaving `X-Product-Code` out, so 
 
 1. **No `ProductCode` on the template (the default and recommended)** — no `X-Product-Code` header is sent. Neither save-time validation nor enrollment reads the catalog. The plugin decides whether the order is wildcard or multi-domain from the request itself:
    - **Wildcard:** the primary domain starts with `*.`.
-   - **Multi-domain:** the selected product is a UCC product, or the gateway's SAN list carries DNS names beyond the primary domain (its `www.` variant, and a wildcard's bare apex, don't count). Those names are sent as `additionalDomains`, which makes CERTInext choose a UCC product.
+   - **Multi-domain:** the selected product is a UCC product, or the gateway's SAN list carries DNS names beyond the primary domain (a wildcard's bare apex doesn't count, and neither does the `www.` variant, on the assumption that `AutoSecureWww` is `"1"` and CERTInext adds it). With `AutoSecureWww` not `"1"`, a requested `www.` SAN on an otherwise single-domain order is not on the order or the certificate; the plugin logs a warning. Those names are sent as `additionalDomains`, which makes CERTInext choose a UCC product.
    - **SAN source:** Command's SAN list (passed by the gateway) is authoritative. A DNS name that is only in the CSR doesn't make the order multi-domain and isn't sent in `additionalDomains`; the CSR itself is still sent to CERTInext unchanged. The CSR's SANs are used only when the gateway passes no SAN list at all. This matches the other Keyfactor CA plugins that build a SAN list for their CA.
    - **Wildcard in the SANs only:** the CN is a plain name, such as `example.com`, and a SAN is a wildcard, such as `*.example.com`. The CN stays the domain (CERTInext requires the domain to match the CSR CN, `EMS-1056`), and the wildcard is sent in `additionalDomains`. On some accounts CERTInext rejects this shape with `EMS-1173 Invalid Additional Domain Names`; if it does, set `ProductCode` on the template to the account's Wildcard UCC product code.
 2. **Explicit `ProductCode` (or the deprecated `ProfileId` alias)** — the override. It is sent as-is in the `X-Product-Code` header. CERTInext advises against sending it, so use it only when your account holds several matching products (for example different CA profiles for the same variant) and you want to force one. The plugin doesn't check the code against the catalog, either when the template is saved or at enrollment. It decides wildcard and multi-domain from the request the same way as without an override, and CERTInext rejects a code that doesn't exist or can't carry the request.

@@ -792,6 +792,93 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
         }
 
         [Fact]
+        public async Task PerformDcvV2_Ucc_InvalidCaSuppliedDomain_IsSkippedNeverStaged_ValidSanStillValidated()
+        {
+            // A CA-supplied domain that is not an FQDN must never reach the DNS provider plugin, and
+            // must not stop the valid SAN alongside it (same allow-list V1 applies).
+            const string badDomain = "evil.example.com/../x";
+            var mock = NewMock();
+            mock.Setup(c => c.GetProductDetailsV2Async(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<ProductDetail>
+                {
+                    new ProductDetail { ProductCode = "842", ProductTypeId = "13", Active = true }
+                });
+            mock.Setup(c => c.PlaceOrderV2Async(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<V2CreateSslOrderRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(PlaceOrderResponse());
+            mock.Setup(c => c.SubmitCsrV2Async(
+                    It.IsAny<string>(), OrderId, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(Task.CompletedTask);
+
+            int trackCalls = 0;
+            mock.Setup(c => c.TrackOrderV2Async(It.IsAny<string>(), OrderId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(() =>
+                {
+                    trackCalls++;
+                    return trackCalls == 1
+                        ? StatusWithDomains("pending-dcv",
+                            DomainEntry(UccPrimary, "VERIFIED", "dns-txt"),
+                            DomainEntry(UccSanA, "PENDING"),
+                            DomainEntry(badDomain, "PENDING"))
+                        : StatusWithDomains("pending-dcv",
+                            DomainEntry(UccPrimary, "VERIFIED", "dns-txt"),
+                            DomainEntry(UccSanA, "VERIFIED", "dns-txt"),
+                            DomainEntry(badDomain, "PENDING"));
+                });
+
+            mock.Setup(c => c.GetDcvV2Async(OrderId, UccSanA, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new V2DcvChallengeResponse { Token = "token-a", TokenExpiryDate = "2026-12-31 23:59:59" });
+            mock.Setup(c => c.VerifyDcvV2Async(OrderId, UccSanA, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new V2DcvVerifyResponse { OverallStatus = "VERIFIED" });
+
+            var validator = new FakeDomainValidator();
+            var plugin = BuildV2DcvPlugin(mock.Object, new FakeDomainValidatorFactory(validator));
+
+            var result = await Enroll(plugin);
+
+            result.Status.Should().Be((int)EndEntityStatus.EXTERNALVALIDATION);
+            result.CARequestID.Should().Be(OrderId);
+            validator.StagedRecords.Select(r => r.key).Should().BeEquivalentTo(
+                new[] { $"_emsign-validation.{UccSanA}" });
+            mock.Verify(c => c.GetDcvV2Async(OrderId, badDomain, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            mock.Verify(c => c.VerifyDcvV2Async(OrderId, badDomain, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("example.com", true)]
+        [InlineData("a.b-c.example.co.uk", true)]
+        [InlineData("*.example.com", true)]
+        [InlineData("x", true)]
+        [InlineData("", false)]
+        [InlineData("   ", false)]
+        [InlineData(null, false)]
+        [InlineData("exa mple.com", false)]
+        [InlineData(" example.com", false)]
+        [InlineData("example.com/path", false)]
+        [InlineData("example.com\n", false)]
+        [InlineData("example.com\r\nFAKE", false)]
+        [InlineData("exam\u0000ple.com", false)]
+        [InlineData("exam\u001Bple.com", false)]
+        [InlineData("jane@example.com", false)]
+        [InlineData("*.*.example.com", false)]
+        [InlineData("-example.com", false)]
+        [InlineData("example.com.", false)]
+        public void IsValidDcvDomain_Cases(string domain, bool expected)
+        {
+            CERTInextCAPlugin.IsValidDcvDomain(domain).Should().Be(expected);
+        }
+
+        [Fact]
+        public void IsValidDcvDomain_VeryLongInput_DoesNotThrow()
+        {
+            string longLabel = new string('a', 100_000) + "-";
+            Action act = () => CERTInextCAPlugin.IsValidDcvDomain(longLabel);
+            act.Should().NotThrow();
+            CERTInextCAPlugin.IsValidDcvDomain(longLabel).Should().BeFalse();
+        }
+
+        [Fact]
         public async Task SynchronizeV2_Ucc_OneSanStillPendingFromAnEarlierPass_OnlyThatSanIsProcessed()
         {
             var mock = NewMock();

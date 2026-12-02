@@ -490,6 +490,14 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             public const string MethodHttpFile    = "2";              // HTTP file validation
             public const string MethodEmail       = "3";              // Email validation
 
+            // Upper bound for the effective DCV timeout (config or CERTINEXT_DCV_TIMEOUT_MINUTES): 24 hours.
+            // CancellationTokenSource rejects delays of about 71583 minutes and more, so an unbounded
+            // value would throw after the order is already placed.
+            public const int MaxTimeoutMinutes = 1440;
+
+            // Fallback propagation delay when DcvPropagationDelaySeconds is 0 or negative.
+            public const int DefaultPropagationDelaySeconds = 30;
+
             // CERTInext dcvStatus values (per-domain entries in TrackOrder domainVerification)
             public const string StatusPending   = "0";
             public const string StatusValidated = "1";
@@ -664,6 +672,10 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             // exactly lastSync, so an order created before lastSync but issued after it
             // (e.g. a slow-DCV order) still surfaces. See CERTInextConfig.V2SyncLookbackHours.
             public const int DefaultSyncLookbackHours = 72;
+
+            // Upper bound for V2SyncLookbackHours (10 years). A much larger value makes
+            // DateTime.AddHours throw before the sync's try/finally (and its CompleteAdding) runs.
+            public const int MaxSyncLookbackHours = 24 * 365 * 10;
         }
 
         // V2 config key constants (added here alongside existing Config constants)

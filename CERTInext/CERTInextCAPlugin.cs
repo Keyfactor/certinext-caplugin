@@ -361,9 +361,43 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _config.PageSize, _config.IgnoreExpired, _config.SubmitNonDnsSans,
                 effectivePickupRetries, effectivePickupDelay,
                 _config.DcvEnabled, _config.DcvTxtRecordTemplate,
-                _config.DcvPropagationDelaySeconds, _config.DcvTimeoutMinutes,
-                _config.DcvWaitForChallengeSeconds, _config.DcvWaitForIssuanceSeconds,
+                _config.DcvPropagationDelaySeconds, _config.GetEffectiveDcvTimeoutMinutes(),
+                _config.GetEffectiveDcvWaitForChallengeSeconds(), _config.GetEffectiveDcvWaitForIssuanceSeconds(),
                 _domainValidatorFactory != null, _config.LogSensitiveRequestData);
+
+            // Audit trail: a CERTINEXT_DCV_* environment variable silently overrides the connector
+            // config, so record every one that is set (names and numbers only).
+            _config.LogDcvEnvironmentOverrides(_logger);
+
+            if (_config.DcvTimeoutMinutes > Constants.Dcv.MaxTimeoutMinutes)
+            {
+                _logger.LogWarning(
+                    "DcvTimeoutMinutes={Configured} is above the maximum and is clamped to {Max}.",
+                    _config.DcvTimeoutMinutes, Constants.Dcv.MaxTimeoutMinutes);
+            }
+            if (_config.V2SyncLookbackHours > Constants.ApiV2.MaxSyncLookbackHours)
+            {
+                _logger.LogWarning(
+                    "V2SyncLookbackHours={Configured} is above the maximum and is clamped to {Max}.",
+                    _config.V2SyncLookbackHours, Constants.ApiV2.MaxSyncLookbackHours);
+            }
+
+            // A propagation delay at or above the DCV timeout cancels the per-order DCV deadline
+            // during the delay: the TXT record is staged and removed and verify is never requested.
+            if (_config.DcvEnabled)
+            {
+                int effectiveDelay = _config.GetEffectiveDcvPropagationDelaySeconds();
+                int effectiveTimeout = _config.GetEffectiveDcvTimeoutMinutes();
+                if (CERTInextConfig.IsPropagationDelayAtOrAboveTimeout(effectiveDelay, effectiveTimeout))
+                {
+                    _logger.LogWarning(
+                        "DcvPropagationDelaySeconds (effective {DelaySeconds}s) is at or above the DCV timeout " +
+                        "({TimeoutMinutes} min = {TimeoutSeconds}s). The DCV deadline expires during the delay, so " +
+                        "CERTInext is never asked to verify and DV orders stay pending. Set the delay well below " +
+                        "DcvTimeoutMinutes x 60.",
+                        effectiveDelay, effectiveTimeout, effectiveTimeout * 60);
+                }
+            }
 
             // SOC2 CC7.1: surface silent functional downgrades. If DCV is enabled in
             // config but no factory was injected (e.g. v3.2 gateway host), DCV will be
@@ -759,6 +793,15 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 errors.Add($"'{Constants.Config.SslComAdminEmail}' must be a single email address (for example admin@example.com), or blank.");
             }
 
+            // DcvTxtRecordTemplate is passed to string.Format at DCV time; a malformed template
+            // (for example "{domain}", "{" or "{1}") would throw FormatException there and leave every
+            // DV order pending. Blank is valid: it falls back to the default template.
+            string dcvTemplate = GetStringValue(connectionInfo, Constants.Config.DcvTxtRecordTemplate);
+            if (!IsValidDcvTxtRecordTemplate(dcvTemplate))
+            {
+                errors.Add($"'{Constants.Config.DcvTxtRecordTemplate}' must be a .NET format string that uses {{0}} for the domain name.");
+            }
+
             if (errors.Any())
             {
                 // SOX CC6.1: log the validation failure at Warning so it survives production log filters.
@@ -1039,7 +1082,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "EnrollmentType={EnrollmentType}, RequestFormat={RequestFormat}, Subject={Subject}, " +
                     "ProfileId={ProfileId}, SANs={SANs}, " +
                     "RequesterName={RequesterName}, RequesterEmail={RequesterEmail}",
-                    enrollmentType, requestFormat, LogSanitizer.Strip(subject),
+                    enrollmentType, requestFormat, LogSubject(subject),
                     ep.ProfileId, sanSummary,
                     LogSanitizer.Strip(ep.RequesterName), LogSanitizer.Strip(ep.RequesterEmail));
             }
@@ -1050,7 +1093,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "EnrollmentType={EnrollmentType}, RequestFormat={RequestFormat}, Subject={Subject}, " +
                     "ProfileId={ProfileId}, SANs={SANs}, " +
                     "RequesterEmail={RequesterEmail}",
-                    enrollmentType, requestFormat, LogSanitizer.Strip(subject),
+                    enrollmentType, requestFormat, LogSubject(subject),
                     ep.ProfileId, sanSummary,
                     LogSanitizer.MaskEmail(LogSanitizer.Strip(ep.RequesterEmail)));
             }
@@ -1059,7 +1102,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogError(
                     "Enrollment rejected — ProfileId parameter is missing. Subject={Subject}, EnrollmentType={EnrollmentType}",
-                    LogSanitizer.Strip(subject), enrollmentType);
+                    LogSubject(subject), enrollmentType);
                 throw new Exception($"Template parameter '{Constants.EnrollmentParam.ProfileId}' is required.");
             }
 
@@ -1087,7 +1130,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     default:
                         _logger.LogError(
                             "Enrollment rejected — unsupported enrollment type. EnrollmentType={EnrollmentType}, Subject={Subject}",
-                            enrollmentType, LogSanitizer.Strip(subject));
+                            enrollmentType, LogSubject(subject));
                         throw new NotSupportedException($"Enrollment type '{enrollmentType}' is not supported.");
                 }
             }
@@ -1100,7 +1143,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "SerialNumber={SerialNumber}, Subject={Subject}, ProfileId={ProfileId}",
                 enrollmentType, result.CARequestID, result.Status,
                 result.Certificate != null ? ExtractSerialFromPem(result.Certificate) : "(pending)",
-                LogSanitizer.Strip(subject), ep.ProfileId);
+                LogSubject(subject), ep.ProfileId);
             _logger.MethodExit(LogLevel.Debug);
             return result;
         }
@@ -1231,7 +1274,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _logger.LogWarning(
                     "Revocation skipped — certificate is already revoked. " +
                     "CARequestID={Id}, HexSerialNumber={Serial}, Subject={Subject}",
-                    caRequestID, hexSerialNumber, LogSanitizer.Strip(current.Subject));
+                    caRequestID, hexSerialNumber, LogSubject(current.Subject));
                 return (int)EndEntityStatus.REVOKED;
             }
 
@@ -1260,7 +1303,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "Revocation complete. " +
                 "CARequestID={Id}, HexSerialNumber={Serial}, Subject={Subject}, " +
                 "ReasonCode={ReasonCode}, ReasonString={ReasonString}",
-                caRequestID, hexSerialNumber, LogSanitizer.Strip(current.Subject),
+                caRequestID, hexSerialNumber, LogSubject(current.Subject),
                 revocationReason, reasonString);
             _logger.MethodExit(LogLevel.Debug);
             return (int)EndEntityStatus.REVOKED;
@@ -1504,7 +1547,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                                 _logger.LogDebug(
                                     "Sync: refetched order Id={Id} — status={Status}, certBytes={Bytes}, subject={Subject}.",
                                     current.Id, status, current.Certificate?.Length ?? 0,
-                                    LogSanitizer.Strip(current.Subject));
+                                    LogSubject(current.Subject));
                             }
                             catch (Exception fetchEx)
                             {
@@ -1565,7 +1608,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                         _logger.LogDebug(
                             "Sync emit: CARequestID={Id}, Status={Status}, CertBytes={CertBytes}, Subject={Subject}",
                             record.CARequestID, record.Status, record.Certificate?.Length ?? 0,
-                            LogSanitizer.Strip(current.Subject));
+                            LogSubject(current.Subject));
 
                         blockingBuffer.Add(record, cancelToken);
                         synced++;
@@ -1741,6 +1784,27 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 .Where(v => wildcardApexDomain == null || !string.Equals(v, wildcardApexDomain, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        /// <summary>
+        /// The requested <c>www.</c> + <paramref name="domain"/> DNS SAN that
+        /// <see cref="FindExtraDnsSans"/> drops, when it will not be on the order: AutoSecureWww is not
+        /// <c>"1"</c> (so CERTInext does not add it) and the order is not multi-domain (so it is not sent
+        /// in additionalDomains either). Returns <c>null</c> when nothing is lost. Same SAN source as
+        /// <see cref="FindExtraDnsSans"/>. Never changes the order body; it only drives a warning.
+        /// </summary>
+        internal static string FindUnsecuredWwwSan(
+            string csr, Dictionary<string, string[]> san, string domain, string autoSecureWww, bool isUccOrder)
+        {
+            if (autoSecureWww == "1" || isUccOrder || string.IsNullOrWhiteSpace(domain)
+                || domain.StartsWith("*.", StringComparison.Ordinal))
+                return null;
+
+            string www = "www." + domain;
+            return CollectRequestedSanEntries(san, csr, out _, out _)
+                .Where(s => string.Equals(s.Type, "dns", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.Value)
+                .FirstOrDefault(v => string.Equals(v?.Trim(), www, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>
@@ -2320,6 +2384,20 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 var extraDnsSans = FindExtraDnsSans(csr, san, domain, isWildcardProduct && !wildcardPromoted);
                 isUccProduct = templateIsUccType || extraDnsSans.Count > 0;
 
+                // FindExtraDnsSans always drops www.<domain>, on the assumption that AutoSecureWww adds
+                // it. When AutoSecureWww is not "1" and the order is not multi-domain, a requested www
+                // SAN is silently left off the order, so say so (the order body is unchanged).
+                string unsecuredWww = FindUnsecuredWwwSan(csr, san, domain, _config.AutoSecureWww, isUccProduct);
+                if (unsecuredWww != null)
+                {
+                    _logger.LogWarning(
+                        "EnrollV2Async: the requested SAN {WwwSan} is not on the order and will NOT be on the " +
+                        "issued certificate, because AutoSecureWww is not \"1\" (AutoSecureWww={AutoSecureWww}). " +
+                        "Set AutoSecureWww to \"1\" on the CA connector to include it.",
+                        LogSanitizer.Strip(unsecuredWww),
+                        string.IsNullOrWhiteSpace(_config.AutoSecureWww) ? "(blank)" : LogSanitizer.Strip(_config.AutoSecureWww));
+                }
+
                 _logger.LogInformation(
                     "EnrollV2Async: product decided by CERTInext from the variant, wildcard shape and additional " +
                     "domains. XProductCode={ProductCode}, ProductId={ProductId}, Wildcard={Wildcard}, Ucc={Ucc} " +
@@ -2349,7 +2427,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                         "Types=[{Types}], Subject={Subject}",
                         nonDnsSans.Count,
                         string.Join(", ", nonDnsSans.Select(s => s.Type).Distinct(StringComparer.OrdinalIgnoreCase)),
-                        LogSanitizer.Strip(subject));
+                        LogSubject(subject));
                 }
 
                 additionalDomains = resolvedSans?
@@ -2871,7 +2949,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             _logger.LogInformation(
                 "V2 reissue probe — read PriorCertSN from EnrollmentProductInfo. EnrollmentType={EnrollmentType}, " +
                 "Subject={Subject}, PriorCertSN={PriorCertSN}, RenewalWindowDays={WindowDays}",
-                enrollmentType, LogSanitizer.Strip(subject), priorCertSn ?? "(none)", ep.RenewalWindowDays);
+                enrollmentType, LogSubject(subject), priorCertSn ?? "(none)", ep.RenewalWindowDays);
 
             const string fallback = "a new order was placed instead of a reissue";
             if (string.IsNullOrWhiteSpace(priorCertSn) || _certificateDataReader == null)
@@ -3141,8 +3219,72 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             return sanitized.Length <= 200 ? sanitized : sanitized.Substring(0, 200) + "…";
         }
 
+        /// <summary>
+        /// SOX CC6.1: FQDN allow-list applied to every CA-supplied domain before it is handed to a
+        /// DNS provider plugin for DCV (V1 and V2). Allows standard FQDN characters plus a wildcard
+        /// prefix (<c>*.example.com</c>).
+        ///
+        /// \A/\z, not ^/$: in .NET's default (non-Multiline) mode, $ matches immediately before a
+        /// single trailing '\n', not only at the true end of the string — so "evil.com\n" passes a
+        /// ^...$ version of this regex. \A and \z are absolute start/end-of-string anchors
+        /// regardless of RegexOptions, so a value with any trailing control character is rejected.
+        /// </summary>
+        internal static bool IsValidDcvDomain(string domain)
+        {
+            if (string.IsNullOrWhiteSpace(domain)) return false;
+            try
+            {
+                return DcvDomainPattern.IsMatch(domain);
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// A DCV domain that failed <see cref="IsValidDcvDomain"/>, for a log line: stripped of control
+        /// characters, and masked like an untyped SAN when it carries '@' (it is often an email SAN).
+        /// </summary>
+        private string DescribeInvalidDcvDomain(string domain) =>
+            string.IsNullOrWhiteSpace(domain)
+                ? "(blank)"
+                : LogSanitizer.FormatUntypedSans(new[] { domain }, _config?.LogSensitiveRequestData ?? false);
+
+        private static readonly System.Text.RegularExpressions.Regex DcvDomainPattern =
+            new System.Text.RegularExpressions.Regex(
+                @"\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?\z",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                TimeSpan.FromSeconds(1));
+
+        /// <summary>
+        /// True when <paramref name="template"/> is blank (the default template is used) or contains
+        /// <c>{0}</c> and formats a sample domain without throwing.
+        /// </summary>
+        internal static bool IsValidDcvTxtRecordTemplate(string template)
+        {
+            if (string.IsNullOrWhiteSpace(template)) return true;
+            if (!template.Contains("{0}")) return false;
+            try
+            {
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, template, "example.com");
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+
         private string MaskEmailForLog(string email) =>
             _config.LogSensitiveRequestData ? LogSanitizer.Strip(email) : LogSanitizer.MaskEmail(email);
+
+        /// <summary>
+        /// A subject DN for a log line: control characters stripped and, unless
+        /// <c>LogSensitiveRequestData</c> is on, email-shaped values masked. CN/O stay readable.
+        /// </summary>
+        private string LogSubject(string subject) =>
+            LogSanitizer.FormatSubject(subject, _config?.LogSensitiveRequestData ?? false);
 
         /// <summary>
         /// The signer values for, and the per-order "already attempted" memory of, the V2
@@ -3685,9 +3827,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             string from = null;
             if (!fullSync && lastSync.HasValue)
             {
-                int lookbackHours = _config.V2SyncLookbackHours > 0
-                    ? _config.V2SyncLookbackHours
-                    : Constants.ApiV2.DefaultSyncLookbackHours;
+                // Clamped to MaxSyncLookbackHours: a huge value would make AddHours throw here,
+                // before the try/finally that calls CompleteAdding.
+                int lookbackHours = _config.GetEffectiveV2SyncLookbackHours();
                 DateTime effectiveFrom = lastSync.Value.ToUniversalTime().AddHours(-lookbackHours);
                 from = effectiveFrom.ToString("yyyy-MM-dd");
             }
@@ -4572,18 +4714,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             return m.Success ? m.Value : null;
         }
 
+        /// <summary>
+        /// First CN of a raw subject DN, read with <see cref="DistinguishedNameParser"/> so escaped or
+        /// quoted separators cannot smuggle a fake CN in through another attribute's value.
+        /// </summary>
         private static string ExtractCnFromSubject(string subject)
-        {
-            if (string.IsNullOrWhiteSpace(subject)) return null;
-            // subject format: "CN=example.com, O=Org, ..."
-            foreach (var part in subject.Split(','))
-            {
-                var trimmed = part.Trim();
-                if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
-                    return trimmed.Substring(3).Trim();
-            }
-            return null;
-        }
+            => DistinguishedNameParser.GetCommonName(subject);
 
         // ---------------------------------------------------------------------------
         // V1 private helpers
@@ -4763,7 +4899,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             _logger.LogInformation(
                 "Renewal/reissue probe — read PriorCertSN from EnrollmentProductInfo. " +
                 "Subject={Subject}, PriorCertSN={PriorCertSN}, RenewalWindowDays={WindowDays}",
-                LogSanitizer.Strip(subject), string.IsNullOrWhiteSpace(priorCertSn) ? "(none)" : priorCertSn,
+                LogSubject(subject), string.IsNullOrWhiteSpace(priorCertSn) ? "(none)" : priorCertSn,
                 ep.RenewalWindowDays);
 
             if (string.IsNullOrWhiteSpace(priorCertSn))
@@ -4772,7 +4908,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 // production log filters and are available for anomaly detection.
                 _logger.LogInformation(
                     "Renewal/reissue has no PriorCertSN — treating as new enrollment. Subject={Subject}",
-                    LogSanitizer.Strip(subject));
+                    LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
 
@@ -4793,7 +4929,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogInformation(
                     "CARequestID for serial '{SN}' is empty — falling back to new enrollment. Subject={Subject}",
-                    priorCertSn, LogSanitizer.Strip(subject));
+                    priorCertSn, LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
 
@@ -4842,7 +4978,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 _logger.LogInformation(
                     "Renewal via CERTInext renew API started. " +
                     "PriorCARequestID={PriorId}, Subject={Subject}, ProfileId={ProfileId}",
-                    priorCaRequestId, LogSanitizer.Strip(subject), ep.ProfileId);
+                    priorCaRequestId, LogSubject(subject), ep.ProfileId);
 
                 var renewReq = new RenewCertificateRequest
                 {
@@ -4894,7 +5030,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 _logger.LogInformation(
                     "Certificate '{Id}' is outside the renewal window ({Window} days) — issuing new certificate. Subject={Subject}",
-                    priorCaRequestId, ep.RenewalWindowDays, LogSanitizer.Strip(subject));
+                    priorCaRequestId, ep.RenewalWindowDays, LogSubject(subject));
                 return await EnrollNewAsync(csr, subject, san, ep);
             }
         }
@@ -5279,17 +5415,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 string domain = entry.Key;
 
-                // Allow standard FQDN characters plus wildcard prefix (*.example.com).
-                //
-                // \A/\z, not ^/$: in .NET's default (non-Multiline) mode, $ matches immediately
-                // before a single trailing '\n', not only at the true end of the string — so
-                // "evil.com\n" passes a ^...$ version of this regex. \A and \z are absolute
-                // start/end-of-string anchors regardless of RegexOptions, so a value with any
-                // trailing control character is correctly rejected here rather than reaching the
-                // unsanitized-looking-safe domain this validation exists to guarantee.
-                bool valid = !string.IsNullOrWhiteSpace(domain)
-                    && System.Text.RegularExpressions.Regex.IsMatch(
-                        domain, @"\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?\z");
+                bool valid = IsValidDcvDomain(domain);
 
                 if (valid)
                     validPendingDomains.Add(entry);
@@ -5741,6 +5867,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             // Enroll and GetSingleRecord get a cache for this one call; a sync pass passes its own.
             domainLookups ??= NewDomainLookupCache();
 
+            // Audit: record the effective DCV deadline for this order (it may come from
+            // CERTINEXT_DCV_TIMEOUT_MINUTES rather than the connector config), as V1 does.
+            _logger.LogInformation(
+                "Starting V2 DCV for order {OrderId}. DcvTimeoutMinutes={Timeout}",
+                orderId, _config.GetEffectiveDcvTimeoutMinutes());
+
             try
             {
                 return multiDomainMode
@@ -5841,6 +5973,18 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 // and zone resolution use StripWildcardPrefix(domain); the CERTInext calls above
                 // and below keep using the original `domain` string, since that is what Track
                 // Order reports back.
+                // SOX CC6.1: the same FQDN allow-list V1 applies before a CA-supplied domain
+                // reaches the DNS provider plugin. Skipped (order stays pending), never thrown.
+                if (!IsValidDcvDomain(domain))
+                {
+                    _dcvInFlight.TryRemove(orderId, out _);
+                    _logger.LogError(
+                        "V2 DCV: domain {Domain} on order {OrderId} is not a valid FQDN and cannot be DNS-01 " +
+                        "validated; skipping DCV for it. The order stays pending.",
+                        DescribeInvalidDcvDomain(domain), orderId);
+                    return false;
+                }
+
                 string template = string.IsNullOrWhiteSpace(_config.DcvTxtRecordTemplate)
                     ? Constants.Dcv.DefaultTxtRecordTemplate
                     : _config.DcvTxtRecordTemplate;
@@ -6009,7 +6153,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
             _logger.LogInformation(
                 "V2 DCV (multi-domain) starting for order {OrderId}. PendingDomains=[{Domains}]",
-                orderId, LogSanitizer.Strip(string.Join(", ", pendingDomains)));
+                orderId, LogSanitizer.FormatUntypedSans(
+                    pendingDomains, _config.LogSensitiveRequestData, ", "));
 
             var staged = new List<(string domain, string hostname, Keyfactor.AnyGateway.Extensions.IDomainValidator validator)>();
             var verifiedDomains = new List<string>();
@@ -6044,13 +6189,29 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
             try
             {
-                // Phase 1: stage a TXT record for every pending domain. Every failure here is
-                // scoped to the one domain that hit it (logged loudly, then skipped) — never
-                // thrown — so one bad SAN cannot abort DCV for the co-tenant domains on the same
-                // order; a partial failure keeps the rest going.
+                // Phase 1: stage a TXT record for every pending domain. Every anticipated per-domain
+                // failure (invalid domain, GetDcv error, no token, no DNS provider, staging error)
+                // is scoped to the one domain that hit it (logged loudly, then skipped) so one bad
+                // SAN cannot abort DCV for the co-tenant domains on the same order. Anything else
+                // is NOT caught here: cancellation and unexpected exceptions (for example a
+                // FormatException from a malformed DcvTxtRecordTemplate, which
+                // ValidateCAConnectionInfo rejects) reach the outer catch and end DCV for the
+                // whole order.
                 foreach (var d in pendingDomains)
                 {
                     ct.ThrowIfCancellationRequested();
+
+                    // SOX CC6.1: FQDN allow-list before a CA-supplied domain reaches a DNS provider
+                    // plugin (same rule as V1). Skipped like the other per-domain failures.
+                    if (!IsValidDcvDomain(d))
+                    {
+                        _logger.LogError(
+                            "V2 DCV: domain {Domain} on order {OrderId} is not a valid FQDN and cannot be DNS-01 " +
+                            "validated; skipping this domain so the rest of the order can still be validated.",
+                            DescribeInvalidDcvDomain(d), orderId);
+                        failedDomains.Add((d, "not a valid FQDN"));
+                        continue;
+                    }
 
                     var sslComDomain = await FindSslComDomainAsync(orderId, d, ct, domainLookups);
                     if (sslComDomain != null)
@@ -6331,7 +6492,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "were skipped: [{Domains}]. The order remains pending; a later sync/GetSingleRecord " +
                     "retries only the still-unverified domains.",
                     failedDomains.Count, orderId,
-                    LogSanitizer.Strip(string.Join(", ", failedDomains.Select(f => $"{f.domain} ({f.reason})"))));
+                    LogSanitizer.Strip(string.Join(", ", failedDomains.Select(f => $"{DescribeInvalidDcvDomain(f.domain)} ({f.reason})"))));
             }
 
             _logger.LogInformation(
@@ -6446,6 +6607,17 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
         private async Task<(SslComDcvPlan plan, string skipReason)> PrepareSslComDcvAsync(
             string orderId, string domain, V2DomainRecord record, CancellationToken ct)
         {
+            // SOX CC6.1: FQDN allow-list on the order domain (wildcard label stripped) before anything
+            // is handed to a DNS provider plugin. Skipped, never thrown.
+            if (!IsValidDcvDomain(StripWildcardPrefix(domain)))
+            {
+                _logger.LogError(
+                    "V2 DCV (SSL.com): domain {Domain} on order {OrderId} is not a valid FQDN and cannot be " +
+                    "DNS-01 validated; skipping it. The order stays pending.",
+                    DescribeInvalidDcvDomain(domain), orderId);
+                return (null, "not a valid FQDN");
+            }
+
             if (string.IsNullOrWhiteSpace(record.DomainId))
             {
                 _logger.LogWarning(
@@ -7594,14 +7766,14 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "and were not submitted (ASN.1 GeneralName tag(s): {Tags}). CERTInext's " +
                     "additionalDomains field carries domain names only, so these cannot appear on the " +
                     "issued certificate. Remove them from the CSR if they are required. Subject={Subject}",
-                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSanitizer.Strip(subject));
+                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSubject(subject));
             }
 
             if (result.Count == 0)
             {
                 _logger.LogDebug(
                     "No SANs supplied by the gateway and none found in the CSR — submitting the order " +
-                    "with domainName only. Subject={Subject}", LogSanitizer.Strip(subject));
+                    "with domainName only. Subject={Subject}", LogSubject(subject));
                 return null;
             }
 
@@ -7651,7 +7823,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "SubmitNonDnsSans is false: {Sans}. The order will issue, but the certificate will " +
                     "NOT contain these names. Set SubmitNonDnsSans back to true to submit them and have " +
                     "CERTInext surface the problem instead. Subject={Subject}",
-                    nonDns.Count, FormatSans(nonDns), LogSanitizer.Strip(subject));
+                    nonDns.Count, FormatSans(nonDns), LogSubject(subject));
 
                 result = result
                     .Where(s => string.Equals(s.Type, "dns", StringComparison.OrdinalIgnoreCase))
@@ -7676,7 +7848,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 "Resolved {Total} SAN(s) for submission. FromGatewayRequest={FromGateway}, " +
                 "AddedFromCsrFallback={FromCsr}, Sans={Sans}, Subject={Subject}",
                 result.Count, fromGatewayKept, fromCsrKept, FormatSans(result),
-                LogSanitizer.Strip(subject));
+                LogSubject(subject));
 
             if (fromCsrKept > 0)
             {
@@ -7687,7 +7859,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "Command supplied no SAN data for this enrollment; {Count} SAN(s) present in the CSR " +
                     "have been added to the order instead. Review the enrollment pattern / template SAN " +
                     "configuration. Subject={Subject}",
-                    fromCsrKept, LogSanitizer.Strip(subject));
+                    fromCsrKept, LogSubject(subject));
             }
 
             if (nonDns.Count > 0)
@@ -7702,7 +7874,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "purpose: a visible failure is preferable to a certificate issued without names the " +
                     "subscriber requested. Remove them from the CSR or the enrollment pattern if the " +
                     "order should proceed. Subject={Subject}",
-                    nonDns.Count, FormatSans(nonDns), LogSanitizer.Strip(subject));
+                    nonDns.Count, FormatSans(nonDns), LogSubject(subject));
             }
 
             return result;
@@ -7808,7 +7980,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "address and were not submitted (ASN.1 GeneralName tag(s): {Tags}). V2 private-pki " +
                     "additionalHosts carries DNS names and IPv4/IPv6 addresses only, so these cannot appear " +
                     "on the issued certificate. Subject={Subject}",
-                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSanitizer.Strip(subject));
+                    skippedCsrTags.Count, string.Join(", ", skippedCsrTags), LogSubject(subject));
             }
 
             bool IsHostType(SanEntry s) =>
@@ -7842,7 +8014,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "Command supplied no SAN data for this enrollment; {Count} SAN(s) present in the CSR " +
                     "have been added to the private-pki order's additionalHosts instead. Review the " +
                     "enrollment pattern / template SAN configuration. Subject={Subject}",
-                    hosts.Count, LogSanitizer.Strip(subject));
+                    hosts.Count, LogSubject(subject));
             }
 
             return hosts.Count == 0 ? null : hosts;
