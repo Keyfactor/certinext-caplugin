@@ -130,7 +130,7 @@ make register-profiles            # client_creds used automatically (no cookie/t
 
 Per-stage env knobs are documented in each script's header comment.
 
-## Stage 02 — gateway CA config (verified 2026-06-09)
+## Stage 02 — gateway CA config
 
 The gateway CA config (`PUT /<instance>/config/configuration`) is what maps each
 product to a certificate profile so enrollment can resolve a CA. Two things bite:
@@ -148,9 +148,16 @@ product to a certificate profile so enrollment can resolve a CA. Two things bite
   `CERTINEXT_SIGNER_PLACE` (the test fixture uses `"Gateway"`); the stage assembles
   it into `CAConnection`.
 - The gateway has **no GET** for `/config/configuration` (405, POST/PUT only) — it's
-  not introspectable, so a PUT sends the FULL object. Stage 02 rebuilds `CAConnection`
-  from the `CERTINEXT_*` env vars; make sure those match the account the CA uses, or
-  you'll change the live connection. (A successful PUT means the creds validated.)
+  not introspectable, so a PUT sends the FULL object, including `CAConnection`. Unless
+  `CA_CONNECTION_JSON` is set, stage 02 builds `CAConnection` from the `CERTINEXT_*` env
+  vars; make sure those match the account the CA uses, or you'll change the live
+  connection. (A successful PUT means the creds validated.)
+- **The env-built `CAConnection` is V1-shaped.** It uses AccessKey auth (`ApiKey`,
+  `AccountNumber`, a V1 `ApiUrl` ending in `/emSignHub-API/`) and sets neither the OAuth
+  fields nor `UseV2Api`. A V2 connector, the plugin's default from 2.0.0, needs
+  `CA_CONNECTION_JSON` with at least `UseV2Api`, `OAuthClientId`, `OAuthClientSecret`,
+  `SignerPlace` and a bare-host `ApiUrl` (for example `https://us-api.certinext.io`).
+  With `DRY_RUN=1` the printed body masks `ApiKey` and `OAuthClientSecret`.
 
 ```sh
 export GATEWAY_LOGICAL_NAME=CertiNext           # the live CA's LogicalName

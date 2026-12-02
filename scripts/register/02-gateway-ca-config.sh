@@ -25,6 +25,13 @@
 #
 # CAConnection is assembled from the CERTINEXT_* env vars (same values the
 # integration tests use), keyed by the plugin's ca_plugin_config field names.
+#
+# V1 ONLY: the env-built CAConnection is V1-shaped (AccessKey auth: ApiKey,
+# AccountNumber, a V1 ApiUrl with /emSignHub-API/). It carries no OAuth fields
+# and no UseV2Api, and the plugin defaults to UseV2Api=true from 2.0.0. A V2
+# connector (the 2.0.0 default) therefore needs CA_CONNECTION_JSON with at least
+# UseV2Api, OAuthClientId, OAuthClientSecret, SignerPlace and a bare-host ApiUrl
+# (for example https://us-api.certinext.io, no /emSignHub-API/).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -148,8 +155,8 @@ BODY="$(jq -n \
     }')"
 
 if [ "$DRY_RUN" = "1" ]; then
-    echo "   (dry run) configuration body (ApiKey redacted):"
-    echo "$BODY" | jq '(.CAConnection.ApiKey) |= (if . then "***" else . end)'
+    echo "   (dry run) configuration body (ApiKey, OAuthClientSecret redacted):"
+    echo "$BODY" | jq '.CAConnection |= (reduce ("ApiKey","OAuthClientSecret") as $k (.; if has($k) then .[$k] = "***" else . end))'
     echo "== done (dry run): no calls made =="
     exit 0
 fi
