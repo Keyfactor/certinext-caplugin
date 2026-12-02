@@ -338,6 +338,19 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 foreach (var fqdn in cleaned)
                     _output.WriteLine($"Cleaned-up TXT hostname: Fqdn='{fqdn}'.");
 
+                // Issued with nothing staged means CERTInext did not ask for DCV on this name (its
+                // parent is already validated), so there is no staged hostname to check — the order
+                // took the reuse path and the assertion below has nothing to evaluate. That is not
+                // a failure. It is also not a DCV result, so Skip rather than pass. A DCV that WAS
+                // required but never performed would have left the order at EXTERNALVALIDATION,
+                // which is skipped above as "not exercised"; it cannot reach this point issued.
+                // To exercise wildcard DCV, point CERTINEXT_V2_FRESH_DCV_PARENT at a Cloudflare-hosted
+                // domain that SSL.com has not validated.
+                Skip.If(staged.Count == 0 && result.Status == (int)EndEntityStatus.GENERATED,
+                    $"DCV not required: wildcard order for '{wildcard}' issued with no TXT staged " +
+                    $"(parent '{_freshDcvParent}' is already validated); wildcard TXT hostname not exercised. " +
+                    "Set CERTINEXT_V2_FRESH_DCV_PARENT to an unvalidated Cloudflare-hosted domain to exercise it.");
+
                 staged.Should().OnlyContain(call => call.Fqdn == null || !call.Fqdn.Contains('*'),
                     "a literal '*' DNS label is not queryable by the CA and must never be staged — " +
                     "see the wildcard base-domain hostname fix.");

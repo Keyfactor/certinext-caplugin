@@ -157,6 +157,11 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 // syncLookbackHours in tests that don't need the full margin.
                 V2SyncLookbackHours = syncLookbackHours ?? Constants.ApiV2.DefaultSyncLookbackHours,
 
+                // 0 turns the recent-order hold-back off (default: Synchronize withholds pending/issued
+                // orders younger than 120 s, issue 0090). The "appears in sync" tests enroll and sync
+                // straight away; the hold-back itself is covered by the unit tests.
+                SyncRecentOrderGraceSeconds = 0,
+
                 RequestorName         = _fixture.IsConfigured ? _fixture.Config.RequestorName : "Keyfactor Test",
                 RequestorEmail        = _fixture.IsConfigured ? _fixture.Config.RequestorEmail : "test@example.com",
                 RequestorIsdCode      = "1",
@@ -391,47 +396,59 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 requestFormat:  RequestFormat.PKCS10,
                 enrollmentType: EnrollmentType.New);
 
-            enrollResult.Should().NotBeNull();
-            enrollResult.CARequestID.Should().NotBeNullOrWhiteSpace();
-            _output.WriteLine($"Enroll CARequestID={enrollResult.CARequestID}, Status={enrollResult.Status}");
-
-            new[] { (int)EndEntityStatus.EXTERNALVALIDATION, (int)EndEntityStatus.GENERATED }
-                .Should().Contain(enrollResult.Status,
-                    $"DCV-on V2 Enroll must return pending or issued; got {enrollResult.Status}");
-
-            var staged = recordingFactory.StagedCalls;
-            var cleaned = recordingFactory.CleanedUpFqdns;
-            _output.WriteLine($"DNS provider calls: staged={staged.Count}, cleaned={cleaned.Count}");
-
-            if (domainVerified)
+            try
             {
-                // Reuse path: no fresh TXT record should be staged for an already-verified
-                // domain.
-                staged.Should().BeEmpty(
-                    $"domain '{_v2Domain}' was already VERIFIED before enrollment (reuse path) — no TXT record " +
-                    "should be staged.");
+                enrollResult.Should().NotBeNull();
+                enrollResult.CARequestID.Should().NotBeNullOrWhiteSpace();
+                _output.WriteLine($"Enroll CARequestID={enrollResult.CARequestID}, Status={enrollResult.Status}");
+
+                new[] { (int)EndEntityStatus.EXTERNALVALIDATION, (int)EndEntityStatus.GENERATED }
+                    .Should().Contain(enrollResult.Status,
+                        $"DCV-on V2 Enroll must return pending or issued; got {enrollResult.Status}");
+
+                var staged = recordingFactory.StagedCalls;
+                var cleaned = recordingFactory.CleanedUpFqdns;
+                _output.WriteLine($"DNS provider calls: staged={staged.Count}, cleaned={cleaned.Count}");
+
+                if (domainVerified)
+                {
+                    // Reuse path: no fresh TXT record should be staged for an already-verified
+                    // domain.
+                    staged.Should().BeEmpty(
+                        $"domain '{_v2Domain}' was already VERIFIED before enrollment (reuse path) — no TXT record " +
+                        "should be staged.");
+                }
+                else
+                {
+                    staged.Should().NotBeEmpty(
+                        $"domain '{_v2Domain}' was not yet VERIFIED (dcvStatus={rawStatus ?? "<no row>"}) — Enroll " +
+                        "must stage a TXT record to exercise the publish path.");
+                    cleaned.Should().NotBeEmpty(
+                        "a staged DCV TXT record must be cleaned up after the publish-path attempt.");
+                }
+
+                // Delta sync — this sandbox account has 1000+ historical orders.
+                var synced = await RunSyncAsync(plugin, lastSync: DateTime.UtcNow.AddDays(-1), fullSync: false);
+                var record = synced.FirstOrDefault(r => r.CARequestID == enrollResult.CARequestID);
+                record.Should().NotBeNull(
+                    $"the enrolled V2 order ({enrollResult.CARequestID}) must appear in plugin.Synchronize results");
+
+                _output.WriteLine($"Synced record status: {record!.Status}");
+
+                if (record.Status == (int)EndEntityStatus.GENERATED)
+                {
+                    record.Certificate.Should().NotBeNullOrWhiteSpace(
+                        "Synchronize must populate the cert body for an issued V2 order (mirroring V1 behavior)");
+                }
             }
-            else
+            finally
             {
-                staged.Should().NotBeEmpty(
-                    $"domain '{_v2Domain}' was not yet VERIFIED (dcvStatus={rawStatus ?? "<no row>"}) — Enroll " +
-                    "must stage a TXT record to exercise the publish path.");
-                cleaned.Should().NotBeEmpty(
-                    "a staged DCV TXT record must be cleaned up after the publish-path attempt.");
-            }
-
-            // Delta sync — this sandbox account has 1000+ historical orders.
-            var synced = await RunSyncAsync(plugin, lastSync: DateTime.UtcNow.AddDays(-1), fullSync: false);
-            var record = synced.FirstOrDefault(r => r.CARequestID == enrollResult.CARequestID);
-            record.Should().NotBeNull(
-                $"the enrolled V2 order ({enrollResult.CARequestID}) must appear in plugin.Synchronize results");
-
-            _output.WriteLine($"Synced record status: {record!.Status}");
-
-            if (record.Status == (int)EndEntityStatus.GENERATED)
-            {
-                record.Certificate.Should().NotBeNullOrWhiteSpace(
-                    "Synchronize must populate the cert body for an issued V2 order (mirroring V1 behavior)");
+                // This test places a real sandbox order. Revoke it (or cancel it if still pending) so a
+                // run leaves nothing behind, including when an assertion above fails. RevokeOrCancelAsync
+                // logs its own failure instead of throwing, so it can't mask the test's own result.
+                if (!string.IsNullOrWhiteSpace(enrollResult?.CARequestID))
+                    await V2OrderCleanup.RevokeOrCancelAsync(
+                        probeClient, enrollResult.CARequestID, "V2 integration test cleanup.", _output.WriteLine);
             }
         }
 
