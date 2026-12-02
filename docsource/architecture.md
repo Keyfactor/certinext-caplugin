@@ -89,38 +89,61 @@ Keyfactor Command periodically synchronizes its certificate inventory with CERTI
 Synchronize pages through V2 `/reports/orders` (at most 100 rows per page, scoped to `GroupNumber` when set). An incremental sync asks for orders from `V2SyncLookbackHours` (default 72) before the last sync date, because the report's date filter may bracket either the order date or the issuance date and a slow order must not be missed.
 
 ```mermaid
-flowchart TD
-    A([Command starts a sync]) --> B["Compute the start date<br/>(none for a full sync, last sync minus V2SyncLookbackHours otherwise)"]
-    B --> C["Request the next page of /reports/orders"]
-    C --> D{More rows on this page?}
-    D -- No more pages --> Z["Log totals and signal completion to the gateway"]
-    D -- Next row --> E{"IgnoreExpired is on and the certificate<br/>expiry date is in the past?"}
-    E -- Yes --> D
-    E -- No --> F["Map the report's order and certificate status strings"]
-    F --> G{Status recognized?}
-    G -- No --> H["Look up the order live and use its status"]
-    G -- Yes --> I
-    H --> I{Failed, rejected, or cancelled?}
-    I -- Yes --> I2{"Gateway still holds it<br/>as pending?"}
-    I2 -- Yes --> I3["Emit once as failed<br/>(FailedPropagated)"]
-    I2 -- No --> D
-    I3 --> D
-    I -- No --> J{"Pending, DCV is enabled, a DNS provider is available,<br/>and inside the age window and per-pass cap?"}
-    J -- Yes --> K["Run DNS-01 DCV for the order<br/>and re-read its status"]
-    J -- No --> L
-    K --> L{Issued?}
-    L -- Yes --> M["Download the certificate chain<br/>(leaf plus intermediates)"]
-    L -- No --> N{Revoked?}
-    N -- Yes --> O["Look up revocation date and reason live"]
-    N -- No --> P
-    M --> P
-    O --> Q{"Gateway already holds a certificate<br/>body for this order?"}
-    Q -- Yes --> P["Emit the record to the gateway buffer"]
-    Q -- "Row but no body" --> R["Emit as failed"]
-    Q -- "No row" --> D
-    R --> D
-    P --> D
+sequenceDiagram
+    participant GW as AnyCA Gateway
+    participant Plugin as CERTInext Plugin
+    participant API as CERTInext V2 API
+
+    GW->>Plugin: Synchronize (full or incremental)
+    Plugin->>Plugin: Compute the start date<br/>(none for a full sync, last sync minus V2SyncLookbackHours otherwise)
+
+    loop Each page of /reports/orders
+        Plugin->>API: Request the next page
+        API-->>Plugin: Up to 100 order rows
+
+        loop Each order row
+            opt Report status strings not recognized
+                Plugin->>API: Track the order for its live status
+            end
+
+            alt Skipped: expired with IgnoreExpired on, too recent, or not found
+                Plugin->>Plugin: Skip the row
+            else Cancelled or rejected
+                opt Gateway still holds the order as pending
+                    Plugin->>GW: Add the record to the buffer, once, as failed
+                end
+            else Pending, issued, or revoked
+                opt Pending, DCV enabled, DNS provider available, inside the age window and per-pass cap
+                    Plugin->>API: Run DNS-01 DCV, then track the order again
+                end
+                alt Issued
+                    Plugin->>API: Download the certificate chain
+                else Revoked
+                    Plugin->>API: Track the order for the revocation date and reason
+                end
+                Plugin->>GW: Add the record to the buffer
+            end
+        end
+    end
+
+    Plugin->>GW: Signal completion
 ```
+
+How each order is handled:
+
+| Order at CERTInext | What the sync does |
+|---|---|
+| Expired certificate, with `IgnoreExpired` on | Skipped. A missing or unparseable expiry date is never treated as expired |
+| Pending or issued, created within `SyncRecentOrderGraceSeconds` | Held back and imported by the next pass, so the sync can't insert a row for an enrollment that is still saving |
+| Listed by the report, but Track Order finds it in no product family | Skipped for this pass and counted as `UntrackableListedOrders` |
+| Cancelled or rejected | Skipped, unless the gateway still holds it as pending. Then it is emitted once as failed (`FailedPropagated`) |
+| Pending | Runs DNS-01 DCV when it is enabled, a DNS provider is available, and the order is inside `DcvSyncMaxOrderAgeHours` and under `DcvSyncMaxPerPass` (see [Domain Control Validation](#domain-control-validation)). A pending SSL/TLS order that CERTInext is holding for the Subscriber Agreement has it accepted, at most once per pass (see [Subscriber agreement fallback](#subscriber-agreement-fallback)). Emitted as pending, or as issued if DCV finished it |
+| Issued | The certificate chain is downloaded and emitted. If CERTInext says the certificate isn't generated yet (422 `EMS-1165`), see [Issued but not generated yet](#issued-but-not-generated-yet) |
+| Revoked | The revocation date and reason are looked up live. Emitted as revoked only if the gateway already holds the certificate body, as failed if it has a row without a body, and skipped if it has no row |
+
+The report carries display strings rather than the status enum. Recognized strings are mapped directly, and any other combination falls back to a live Track Order call. [V2 Order Lifecycle](#v2-order-lifecycle) has the mapping and the full sync rules.
+
+A failure on one row is logged and counted, and doesn't stop the pass. If more than 25% of the records processed so far have failed (after at least 50), the sync aborts and the next cycle retries. The gateway buffer is always marked complete, even when the sync aborts.
 
 ### Single-Record Retrieval
 
