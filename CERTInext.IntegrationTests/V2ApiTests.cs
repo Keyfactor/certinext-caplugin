@@ -468,17 +468,30 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 orderId.Should().NotBeNullOrEmpty();
 
                 // 2. Get DCV challenge
-                V2DcvChallengeResponse dcvResp;
+                V2DcvChallengeResponse dcvResp = null;
+                string reuseReason = null;
                 try
                 {
                     dcvResp = await client.GetDcvV2Async(orderId, Constants.ApiV2.FamilySsl);
                 }
                 catch (Exception ex) when (ex.Message.Contains("EMS-1080"))
                 {
-                    // Reuse path: the domain is already verified account-wide, so there is no
-                    // fresh challenge to publish. Prove the order still reaches a non-pending-dcv
-                    // state without ever staging a TXT record.
-                    _output.WriteLine($"GetDcv returned EMS-1080 (domain already verified) — reuse path: {ex.Message}");
+                    reuseReason = $"GetDcv returned EMS-1080 (domain already verified): {ex.Message}";
+                }
+
+                // An already-verified (or already-issued) order can also answer GetDcv with a normal
+                // response that carries no token, instead of EMS-1080. Either way there is no
+                // challenge to publish. That is only legitimate if the order is NOT actually waiting
+                // on DCV, which the poll below asserts — so a missing token on a domain that still
+                // needs DCV (order stuck at pending-dcv) is still a failure.
+                if (reuseReason == null && string.IsNullOrEmpty(dcvResp?.Token))
+                    reuseReason = $"GetDcv returned no token (tokenExpiryDate={dcvResp?.TokenExpiryDate ?? "<none>"})";
+
+                if (reuseReason != null)
+                {
+                    // Reuse path: no fresh challenge to publish. Prove the order still reaches a
+                    // non-pending-dcv state without ever staging a TXT record.
+                    _output.WriteLine($"Reuse path — {reuseReason}");
                     _output.WriteLine($"(pre-enroll domain probe {(domainVerifiedBeforeEnroll ? "agreed: VERIFIED" : "did NOT show VERIFIED — status may have changed between the probe and this order")}.)");
 
                     V2OrderStatusResponse reuseStatus = null;
@@ -495,12 +508,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                     reuseStatus.Should().NotBeNull();
                     reuseStatus!.Status.Should().NotBe(
                         Constants.ApiV2.StatusPendingDcv,
-                        $"order {orderId} must leave pending-dcv on a reused/already-verified domain (EMS-1080) " +
-                        "without a fresh TXT challenge.");
+                        $"order {orderId} must leave pending-dcv when GetDcv offers no challenge ({reuseReason}); " +
+                        "if it is still pending-dcv, DCV is required and CERTInext issued no challenge to publish.");
                     return;
                 }
-                dcvResp.Should().NotBeNull();
-                dcvResp.Token.Should().NotBeNullOrEmpty(
+                // Non-null here: a null or token-less response took the reuse path above.
+                dcvResp!.Token.Should().NotBeNullOrEmpty(
                     "GetDcvV2Async must return a TXT token in Token");
 
                 // The live response has no domainName field — the domain is already known
