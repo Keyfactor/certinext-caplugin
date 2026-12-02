@@ -383,6 +383,35 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
             extras.Should().BeEquivalentTo(expected, label);
         }
 
+        [Theory]
+        // autoSecureWww, isUcc, dictionary DNS names, expected dropped www name
+        [InlineData("0", false, new[] { "example.com", "www.example.com" }, "www.example.com")]
+        [InlineData("", false, new[] { "example.com", "WWW.example.com" }, "WWW.example.com")]
+        [InlineData(null, false, new[] { "www.example.com" }, "www.example.com")]
+        [InlineData("1", false, new[] { "example.com", "www.example.com" }, null)]   // CERTInext adds it
+        [InlineData("0", true, new[] { "example.com", "www.example.com" }, null)]    // sent in additionalDomains
+        [InlineData("0", false, new[] { "example.com" }, null)]                       // www not requested
+        [InlineData("0", false, new[] { "example.com", "www.other.example" }, null)]
+        public void FindUnsecuredWwwSan_WarnsOnlyWhenARequestedWwwIsLost(
+            string autoSecureWww, bool isUcc, string[] dictionaryDns, string expected)
+        {
+            var san = new Dictionary<string, string[]> { ["dnsname"] = dictionaryDns };
+
+            CERTInextCAPlugin.FindUnsecuredWwwSan(
+                    GenerateCsrPem("example.com", new[] { "example.com" }), san, "example.com", autoSecureWww, isUcc)
+                .Should().Be(expected);
+        }
+
+        [Fact]
+        public void FindUnsecuredWwwSan_WildcardOrBlankDomain_ReturnsNull()
+        {
+            var san = new Dictionary<string, string[]> { ["dnsname"] = new[] { "www.example.com" } };
+            string csr = GenerateCsrPem("example.com", new[] { "example.com" });
+
+            CERTInextCAPlugin.FindUnsecuredWwwSan(csr, san, "*.example.com", "0", false).Should().BeNull();
+            CERTInextCAPlugin.FindUnsecuredWwwSan(csr, san, null, "0", false).Should().BeNull();
+        }
+
         [Fact]
         public async Task Enroll_V2_NoProductCode_CsrOnlyExtraSan_EmptyDictionary_IsASingleDomainOrder()
         {

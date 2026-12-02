@@ -1787,6 +1787,27 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
         }
 
         /// <summary>
+        /// The requested <c>www.</c> + <paramref name="domain"/> DNS SAN that
+        /// <see cref="FindExtraDnsSans"/> drops, when it will not be on the order: AutoSecureWww is not
+        /// <c>"1"</c> (so CERTInext does not add it) and the order is not multi-domain (so it is not sent
+        /// in additionalDomains either). Returns <c>null</c> when nothing is lost. Same SAN source as
+        /// <see cref="FindExtraDnsSans"/>. Never changes the order body; it only drives a warning.
+        /// </summary>
+        internal static string FindUnsecuredWwwSan(
+            string csr, Dictionary<string, string[]> san, string domain, string autoSecureWww, bool isUccOrder)
+        {
+            if (autoSecureWww == "1" || isUccOrder || string.IsNullOrWhiteSpace(domain)
+                || domain.StartsWith("*.", StringComparison.Ordinal))
+                return null;
+
+            string www = "www." + domain;
+            return CollectRequestedSanEntries(san, csr, out _, out _)
+                .Where(s => string.Equals(s.Type, "dns", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.Value)
+                .FirstOrDefault(v => string.Equals(v?.Trim(), www, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
         /// For a request with no CN: when <paramref name="domain"/> is a plain name and the SANs (same source as
         /// <see cref="FindExtraDnsSans"/>) include its own wildcard (<c>*.</c> + domain), returns that
         /// wildcard so it can be the order's primary domain; otherwise returns <paramref name="domain"/>
@@ -2362,6 +2383,20 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 // After a promotion the plain name is an extra, not the wildcard's bare apex to drop.
                 var extraDnsSans = FindExtraDnsSans(csr, san, domain, isWildcardProduct && !wildcardPromoted);
                 isUccProduct = templateIsUccType || extraDnsSans.Count > 0;
+
+                // FindExtraDnsSans always drops www.<domain>, on the assumption that AutoSecureWww adds
+                // it. When AutoSecureWww is not "1" and the order is not multi-domain, a requested www
+                // SAN is silently left off the order, so say so (the order body is unchanged).
+                string unsecuredWww = FindUnsecuredWwwSan(csr, san, domain, _config.AutoSecureWww, isUccProduct);
+                if (unsecuredWww != null)
+                {
+                    _logger.LogWarning(
+                        "EnrollV2Async: the requested SAN {WwwSan} is not on the order and will NOT be on the " +
+                        "issued certificate, because AutoSecureWww is not \"1\" (AutoSecureWww={AutoSecureWww}). " +
+                        "Set AutoSecureWww to \"1\" on the CA connector to include it.",
+                        LogSanitizer.Strip(unsecuredWww),
+                        string.IsNullOrWhiteSpace(_config.AutoSecureWww) ? "(blank)" : LogSanitizer.Strip(_config.AutoSecureWww));
+                }
 
                 _logger.LogInformation(
                     "EnrollV2Async: product decided by CERTInext from the variant, wildcard shape and additional " +
