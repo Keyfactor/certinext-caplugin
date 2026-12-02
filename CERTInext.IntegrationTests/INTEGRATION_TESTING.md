@@ -22,6 +22,10 @@ flags. For the list of tests and what each checks, see [TESTING.md](TESTING.md).
 
 ### V1: `~/.env_certinext`
 
+> **V1 live tests are off by default.** The V1 API is no longer functional on the sandbox (ordering
+> and the product catalog), so every V1 test skips with that reason. Export
+> `CERTINEXT_RUN_V1_TESTS=1` in the shell to run them against a legacy V1 deployment.
+
 ```sh
 # CERTInext V1 API credentials
 CERTINEXT_API_URL=https://sandbox-us-api.certinext.io/emSignHub-API/
@@ -141,6 +145,7 @@ matching flag in your shell. These flags are deliberately **not** read from `~/.
 
 | Flag | Arms |
 |------|------|
+| `CERTINEXT_RUN_V1_TESTS=1` | Every V1 live test (`ConnectivityTests`, `ProductTests`, `OrderReportTests`, `PluginSmokeTests`, `SmokeTests`, `LifecycleTests`, `DcvLifecycleTests`, `AlgorithmMatrixTests`, `PendingDvDiagnosticsTests`, `OrderDateFormatProbeTests`). Off by default; the other V1 flags below also need it |
 | `CERTINEXT_ALGO_MATRIX=1` | `AlgorithmMatrixTests.Enroll_AcceptsKeyAlgorithm` — one sandbox order per key algorithm |
 | `CERTINEXT_ALGO_MATRIX_DCV=1` | `DcvLifecycleTests.EnrollWithDcvOn_IssuesPerKeyAlgorithm` (also needs Cloudflare) |
 | `CERTINEXT_RUN_BULK_TEST=1` | `DcvLifecycleTests.BulkDvEnrollment_AllOrdersIssue_AndPaginationWorks` (also needs Cloudflare); tune with `CERTINEXT_BULK_TEST_COUNT` and `CERTINEXT_BULK_TEST_PARALLEL` |
@@ -179,7 +184,7 @@ Cloudflare variables):
 
 ```sh
 set -a; . ~/.env_certinext; set +a
-export CERTINEXT_COMPLETE_PENDING=1
+export CERTINEXT_RUN_V1_TESTS=1 CERTINEXT_COMPLETE_PENDING=1
 dotnet test CERTInext.IntegrationTests/CERTInext.IntegrationTests.csproj -c Release \
   --filter "FullyQualifiedName~CompleteAllPendingDvOrders" \
   --logger "console;verbosity=detailed" > /tmp/dvrun.log 2>&1

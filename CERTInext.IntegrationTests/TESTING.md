@@ -38,6 +38,9 @@ a `requestNumber` (valid) and which return an error (invalid or not provisioned)
 
 ## Test Classes
 
+> **The three V1 sections below are skipped unless `CERTINEXT_RUN_V1_TESTS=1` is exported**: the V1
+> API is no longer functional on the sandbox. The V2 tests are the live coverage.
+
 ### V1 — read-only and basic
 
 | Class | Test | What it checks |

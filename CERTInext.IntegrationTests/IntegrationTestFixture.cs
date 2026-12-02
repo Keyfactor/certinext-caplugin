@@ -40,6 +40,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
         internal static readonly System.Collections.Generic.HashSet<string> _optInOnlyFlags =
             new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
+                // Re-arms every V1 live test (all skipped by default: the V1 API is no longer functional).
+                "CERTINEXT_RUN_V1_TESTS",
                 "CERTINEXT_COMPLETE_PENDING",
                 "CERTINEXT_RUN_BULK_TEST",
                 "CERTINEXT_V2_RUN_BULK_TEST",
