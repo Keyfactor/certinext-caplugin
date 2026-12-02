@@ -155,6 +155,11 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
 
                 V2SyncLookbackHours = syncLookbackHours ?? 1,
 
+                // 0 turns the recent-order hold-back off (default: Synchronize withholds pending/issued
+                // orders younger than 120 s, issue 0090). These tests enroll and sync straight away and
+                // assert the new order is returned; the hold-back itself is covered by the unit tests.
+                SyncRecentOrderGraceSeconds = 0,
+
                 OrganizationNumber = organizationNumber ?? string.Empty,
 
                 DcvEnabled = false

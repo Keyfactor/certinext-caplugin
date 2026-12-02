@@ -104,6 +104,13 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 // costs a live certificate download) unless narrowed here.
                 V2SyncLookbackHours = syncLookbackHours ?? Constants.ApiV2.DefaultSyncLookbackHours,
 
+                // 0 turns the recent-order hold-back off. By default Synchronize withholds
+                // pending/issued orders younger than SyncRecentOrderGraceSeconds (120 s, issue 0090),
+                // so a test that enrolls and syncs straight away would never see its own order.
+                // The hold-back itself is covered by the unit tests; these live tests check that an
+                // enrolled order is syncable.
+                SyncRecentOrderGraceSeconds = 0,
+
                 DcvEnabled                 = dcvEnabled,
                 DcvPropagationDelaySeconds = 5,
                 DcvTimeoutMinutes          = 3

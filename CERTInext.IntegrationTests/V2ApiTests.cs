@@ -200,7 +200,11 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.IntegrationTests
                 // busy shared sandbox account even a "last hour" delta sync still touches
                 // several days of orders unless this is overridden. This is a real, currently
                 // unbounded cost on the live path, not just a test-tuning artifact.
-                V2SyncLookbackHours = 1
+                V2SyncLookbackHours = 1,
+                // 0 turns the recent-order hold-back off. The sync window is one UTC day, so with the
+                // default 120 s hold-back this test returns nothing whenever every order that day is
+                // younger than 2 minutes (for example right after a burst of other tests' orders).
+                SyncRecentOrderGraceSeconds = 0
                 // Deliberately NOT set: ApiKey, AccountNumber, AuthMode, OAuthTokenUrl — all
                 // V1-only fields. Proving Synchronize succeeds without them is the point of
                 // this test.
