@@ -3185,6 +3185,44 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
         }
 
         /// <summary>
+        /// SOX CC6.1: FQDN allow-list applied to every CA-supplied domain before it is handed to a
+        /// DNS provider plugin for DCV (V1 and V2). Allows standard FQDN characters plus a wildcard
+        /// prefix (<c>*.example.com</c>).
+        ///
+        /// \A/\z, not ^/$: in .NET's default (non-Multiline) mode, $ matches immediately before a
+        /// single trailing '\n', not only at the true end of the string — so "evil.com\n" passes a
+        /// ^...$ version of this regex. \A and \z are absolute start/end-of-string anchors
+        /// regardless of RegexOptions, so a value with any trailing control character is rejected.
+        /// </summary>
+        internal static bool IsValidDcvDomain(string domain)
+        {
+            if (string.IsNullOrWhiteSpace(domain)) return false;
+            try
+            {
+                return DcvDomainPattern.IsMatch(domain);
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// A DCV domain that failed <see cref="IsValidDcvDomain"/>, for a log line: stripped of control
+        /// characters, and masked like an untyped SAN when it carries '@' (it is often an email SAN).
+        /// </summary>
+        private string DescribeInvalidDcvDomain(string domain) =>
+            string.IsNullOrWhiteSpace(domain)
+                ? "(blank)"
+                : LogSanitizer.FormatUntypedSans(new[] { domain }, _config?.LogSensitiveRequestData ?? false);
+
+        private static readonly System.Text.RegularExpressions.Regex DcvDomainPattern =
+            new System.Text.RegularExpressions.Regex(
+                @"\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?\z",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                TimeSpan.FromSeconds(1));
+
+        /// <summary>
         /// True when <paramref name="template"/> is blank (the default template is used) or contains
         /// <c>{0}</c> and formats a sample domain without throwing.
         /// </summary>
@@ -5348,17 +5386,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             {
                 string domain = entry.Key;
 
-                // Allow standard FQDN characters plus wildcard prefix (*.example.com).
-                //
-                // \A/\z, not ^/$: in .NET's default (non-Multiline) mode, $ matches immediately
-                // before a single trailing '\n', not only at the true end of the string — so
-                // "evil.com\n" passes a ^...$ version of this regex. \A and \z are absolute
-                // start/end-of-string anchors regardless of RegexOptions, so a value with any
-                // trailing control character is correctly rejected here rather than reaching the
-                // unsanitized-looking-safe domain this validation exists to guarantee.
-                bool valid = !string.IsNullOrWhiteSpace(domain)
-                    && System.Text.RegularExpressions.Regex.IsMatch(
-                        domain, @"\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?\z");
+                bool valid = IsValidDcvDomain(domain);
 
                 if (valid)
                     validPendingDomains.Add(entry);
@@ -5916,6 +5944,18 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 // and zone resolution use StripWildcardPrefix(domain); the CERTInext calls above
                 // and below keep using the original `domain` string, since that is what Track
                 // Order reports back.
+                // SOX CC6.1: the same FQDN allow-list V1 applies before a CA-supplied domain
+                // reaches the DNS provider plugin. Skipped (order stays pending), never thrown.
+                if (!IsValidDcvDomain(domain))
+                {
+                    _dcvInFlight.TryRemove(orderId, out _);
+                    _logger.LogError(
+                        "V2 DCV: domain {Domain} on order {OrderId} is not a valid FQDN and cannot be DNS-01 " +
+                        "validated; skipping DCV for it. The order stays pending.",
+                        DescribeInvalidDcvDomain(domain), orderId);
+                    return false;
+                }
+
                 string template = string.IsNullOrWhiteSpace(_config.DcvTxtRecordTemplate)
                     ? Constants.Dcv.DefaultTxtRecordTemplate
                     : _config.DcvTxtRecordTemplate;
@@ -6120,7 +6160,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             try
             {
                 // Phase 1: stage a TXT record for every pending domain. Every anticipated per-domain
-                // failure (GetDcv error, no token, no DNS provider, staging error)
+                // failure (invalid domain, GetDcv error, no token, no DNS provider, staging error)
                 // is scoped to the one domain that hit it (logged loudly, then skipped) so one bad
                 // SAN cannot abort DCV for the co-tenant domains on the same order. Anything else
                 // is NOT caught here: cancellation and unexpected exceptions (for example a
@@ -6130,6 +6170,18 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                 foreach (var d in pendingDomains)
                 {
                     ct.ThrowIfCancellationRequested();
+
+                    // SOX CC6.1: FQDN allow-list before a CA-supplied domain reaches a DNS provider
+                    // plugin (same rule as V1). Skipped like the other per-domain failures.
+                    if (!IsValidDcvDomain(d))
+                    {
+                        _logger.LogError(
+                            "V2 DCV: domain {Domain} on order {OrderId} is not a valid FQDN and cannot be DNS-01 " +
+                            "validated; skipping this domain so the rest of the order can still be validated.",
+                            DescribeInvalidDcvDomain(d), orderId);
+                        failedDomains.Add((d, "not a valid FQDN"));
+                        continue;
+                    }
 
                     var sslComDomain = await FindSslComDomainAsync(orderId, d, ct, domainLookups);
                     if (sslComDomain != null)
@@ -6525,6 +6577,17 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
         private async Task<(SslComDcvPlan plan, string skipReason)> PrepareSslComDcvAsync(
             string orderId, string domain, V2DomainRecord record, CancellationToken ct)
         {
+            // SOX CC6.1: FQDN allow-list on the order domain (wildcard label stripped) before anything
+            // is handed to a DNS provider plugin. Skipped, never thrown.
+            if (!IsValidDcvDomain(StripWildcardPrefix(domain)))
+            {
+                _logger.LogError(
+                    "V2 DCV (SSL.com): domain {Domain} on order {OrderId} is not a valid FQDN and cannot be " +
+                    "DNS-01 validated; skipping it. The order stays pending.",
+                    DescribeInvalidDcvDomain(domain), orderId);
+                return (null, "not a valid FQDN");
+            }
+
             if (string.IsNullOrWhiteSpace(record.DomainId))
             {
                 _logger.LogWarning(
