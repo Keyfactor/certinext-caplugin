@@ -3524,6 +3524,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             // only match if CERTInext ever returns them as strings (defence in depth; the documented
             // shape is an object, whose fields the bare keys cover).
             "employeeId", "organizationRepresentative", "pendingOrganizationRepresentative",
+            // SSL.com validation readiness echo (readiness.current): the contact's job title. A bare
+            // "title" is deliberately NOT listed, because it would redact problem+json titles.
+            "contactTitle",
             // The V2 SSL create body carries the PKCS#10 CSR inline ("csr") when V2InlineCsr is on; its
             // subject is requester data.
             "csr"

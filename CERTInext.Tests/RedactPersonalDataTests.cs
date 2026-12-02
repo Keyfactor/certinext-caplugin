@@ -952,5 +952,21 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
 
             output.Should().Be("{\"pendingOrganizationRepresentative\":\"***REDACTED***\"}");
         }
+
+        [Fact]
+        public void RedactPersonalData_SslComReadinessContactTitle_IsRedacted_ProblemTitleIsKept()
+        {
+            // readiness.current echoes the SSL.com contact's job title as "contactTitle". A bare
+            // "title" (problem+json) must stay readable.
+            string body =
+                "{\"readiness\":{\"current\":{\"contactTitle\":\"Chief Placeholder Officer\",\"registrationNumber\":\"R-1\"}}," +
+                "\"title\":\"Unprocessable Entity\"}";
+
+            string output = CERTInextClient.RedactPersonalData(body);
+
+            output.Should().NotContain("Chief Placeholder Officer");
+            output.Should().Contain("\"registrationNumber\":\"R-1\"");
+            output.Should().Contain("\"title\":\"Unprocessable Entity\"");
+        }
     }
 }
