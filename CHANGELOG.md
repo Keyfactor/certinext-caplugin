@@ -30,6 +30,16 @@
 - fix(config): `ApiUrl` must use https (loopback hosts excepted), checked on save and at startup.
 - fix(logging): Email addresses inside CA error text in logged response bodies (problem+json `detail`/`title`, `message`, V1 `errorMessage`) are masked unless `LogSensitiveRequestData` is on. Before, only the exception message was masked.
 - fix(logging): Log redaction no longer leaks the rest of a value after an escaped quote, CERTInext error text has email addresses masked unless `LogSensitiveRequestData` is on, and `mailto:` and userinfo are masked in URI SANs in enrollment logs (V1 and V2).
+- fix(dcv): A V2 DCV verify call that gets no response, or an empty 401, 403, 429 or 5xx, now fails with its usual error log instead of being reported as verified.
+- fix(dcv): V2 DCV checks each domain name CERTInext returns against the same FQDN allow-list V1 uses before publishing a TXT record, and skips an invalid one with an Error log.
+- fix(dcv): A V2 call cancelled by its caller now raises a cancellation instead of a generic "HTTP 0" error.
+- fix(enroll): The subject's CN is read with escaped and quoted separators honoured, so a DN value such as `O=x\,CN=other.example` can no longer become the order's primary domain.
+- fix(enroll): A Warning is logged when a requested `www.` SAN is left off a V2 order because `AutoSecureWww` is `0`.
+- fix(logging): The CSR subject DN is logged with email-shaped values masked unless `LogSensitiveRequestData` is on.
+- fix(logging): Logged values have every control character escaped, not only CR, LF and tab, and CA error text has them escaped even when `LogSensitiveRequestData` is on. The SSL.com contact title is redacted in Trace response dumps.
+- fix(config): `DcvTxtRecordTemplate` must be a .NET format string that uses `{0}`, checked on save.
+- fix(config): `DcvTimeoutMinutes` (and `CERTINEXT_DCV_TIMEOUT_MINUTES`) is capped at 1440 and `V2SyncLookbackHours` at 87600. Larger values used to throw after the order was placed, or on every incremental sync.
+- fix(config): The startup log shows the effective DCV timeout and waits, with one Warning per `CERTINEXT_DCV_*` environment override or ignored value, and warns when `DcvPropagationDelaySeconds` is at or above `DcvTimeoutMinutes` x 60.
 
 ## Chores
 - chore(compat): The plugin targets both `net8.0` and `net10.0`.
