@@ -4679,18 +4679,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
             return m.Success ? m.Value : null;
         }
 
+        /// <summary>
+        /// First CN of a raw subject DN, read with <see cref="DistinguishedNameParser"/> so escaped or
+        /// quoted separators cannot smuggle a fake CN in through another attribute's value.
+        /// </summary>
         private static string ExtractCnFromSubject(string subject)
-        {
-            if (string.IsNullOrWhiteSpace(subject)) return null;
-            // subject format: "CN=example.com, O=Org, ..."
-            foreach (var part in subject.Split(','))
-            {
-                var trimmed = part.Trim();
-                if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
-                    return trimmed.Substring(3).Trim();
-            }
-            return null;
-        }
+            => DistinguishedNameParser.GetCommonName(subject);
 
         // ---------------------------------------------------------------------------
         // V1 private helpers

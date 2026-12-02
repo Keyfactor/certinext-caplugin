@@ -3230,17 +3230,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
              : !string.IsNullOrWhiteSpace(second) ? second
              : null;
 
+        /// <summary>
+        /// First CN of a raw subject DN, read with <see cref="DistinguishedNameParser"/> (shared with
+        /// the plugin) so escaped or quoted separators cannot smuggle a fake CN in.
+        /// </summary>
         private static string ExtractCnFromSubject(string subject)
-        {
-            if (string.IsNullOrWhiteSpace(subject)) return null;
-            foreach (var part in subject.Split(','))
-            {
-                string trimmed = part.Trim();
-                if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
-                    return trimmed.Substring(3);
-            }
-            return null;
-        }
+            => DistinguishedNameParser.GetCommonName(subject);
 
         /// <summary>
         /// Projects the resolved SAN list onto <c>certificateInformation.additionalDomains</c>.
