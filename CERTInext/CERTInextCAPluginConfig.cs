@@ -344,7 +344,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                                $"{Constants.Pickup.MaxEnrollmentCallBudgetSeconds}). Command fails an enrollment still " +
                                $"running at its Workflow Step Run Timeout application setting (60 s by default), even " +
                                $"though the order exists at CERTInext. If you raise that setting, set this about 10 s " +
-                               $"lower. Order and reissue calls already in flight are never cut short. Default: " +
+                               $"lower. Order and reissue calls already in flight are never cut short. An enrollment " +
+                               $"that runs DNS-01 DCV inline is bounded by DcvTimeoutMinutes, not by this budget, so " +
+                               $"Command can still time out first. Default: " +
                                $"{Constants.Pickup.DefaultEnrollmentCallBudgetSeconds}.",
                     Hidden = false,
                     DefaultValue = Constants.Pickup.DefaultEnrollmentCallBudgetSeconds,
