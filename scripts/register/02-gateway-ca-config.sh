@@ -155,8 +155,8 @@ BODY="$(jq -n \
     }')"
 
 if [ "$DRY_RUN" = "1" ]; then
-    echo "   (dry run) configuration body (ApiKey, OAuthClientSecret redacted):"
-    echo "$BODY" | jq '.CAConnection |= (reduce ("ApiKey","OAuthClientSecret") as $k (.; if has($k) then .[$k] = "***" else . end))'
+    echo "   (dry run) configuration body (secret, password and API-key fields redacted):"
+    echo "$BODY" | jq '.CAConnection |= with_entries(if (.key | test("secret|password|api_?key"; "i")) then .value = "***" else . end)'
     echo "== done (dry run): no calls made =="
     exit 0
 fi

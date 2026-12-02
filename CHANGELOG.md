@@ -36,7 +36,7 @@
 - fix(enroll): The subject's CN is read with escaped and quoted separators honoured, so a DN value such as `O=x\,CN=other.example` can no longer become the order's primary domain.
 - fix(enroll): A Warning is logged when a requested `www.` SAN is left off a V2 order because `AutoSecureWww` is `0`.
 - fix(logging): The CSR subject DN is logged with email-shaped values masked unless `LogSensitiveRequestData` is on.
-- fix(logging): Logged values have every control character escaped, not only CR, LF and tab, and CA error text has them escaped even when `LogSensitiveRequestData` is on. The SSL.com contact title is redacted in Trace response dumps.
+- fix(logging): Logged values have every control character escaped, not only CR, LF and tab, and CA error text has them escaped even when `LogSensitiveRequestData` is on. The `contactTitle` field of the SSL.com validation response is redacted in Trace response dumps.
 - fix(config): `DcvTxtRecordTemplate` must be a .NET format string that uses `{0}`, checked on save.
 - fix(config): `DcvTimeoutMinutes` (and `CERTINEXT_DCV_TIMEOUT_MINUTES`) is capped at 1440 and `V2SyncLookbackHours` at 87600. Larger values used to throw after the order was placed, or on every incremental sync.
 - fix(config): The startup log shows the effective DCV timeout and waits, with one Warning per `CERTINEXT_DCV_*` environment override or ignored value, and warns when `DcvPropagationDelaySeconds` is at or above `DcvTimeoutMinutes` x 60.

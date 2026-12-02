@@ -157,7 +157,9 @@ product to a certificate profile so enrollment can resolve a CA. Two things bite
   fields nor `UseV2Api`. A V2 connector, the plugin's default from 2.0.0, needs
   `CA_CONNECTION_JSON` with at least `UseV2Api`, `OAuthClientId`, `OAuthClientSecret`,
   `SignerPlace` and a bare-host `ApiUrl` (for example `https://us-api.certinext.io`).
-  With `DRY_RUN=1` the printed body masks `ApiKey` and `OAuthClientSecret`.
+  With `DRY_RUN=1` the printed body masks every `CAConnection` field whose name contains
+  `secret`, `password` or `apikey` (case-insensitive), for example `ApiKey`,
+  `OAuthClientSecret`, `OAuth2ClientSecret` and `Password`.
 
 ```sh
 export GATEWAY_LOGICAL_NAME=CertiNext           # the live CA's LogicalName

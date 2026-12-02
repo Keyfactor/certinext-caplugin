@@ -6153,7 +6153,8 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
 
             _logger.LogInformation(
                 "V2 DCV (multi-domain) starting for order {OrderId}. PendingDomains=[{Domains}]",
-                orderId, LogSanitizer.Strip(string.Join(", ", pendingDomains)));
+                orderId, LogSanitizer.FormatUntypedSans(
+                    pendingDomains, _config.LogSensitiveRequestData, ", "));
 
             var staged = new List<(string domain, string hostname, Keyfactor.AnyGateway.Extensions.IDomainValidator validator)>();
             var verifiedDomains = new List<string>();
@@ -6491,7 +6492,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext
                     "were skipped: [{Domains}]. The order remains pending; a later sync/GetSingleRecord " +
                     "retries only the still-unverified domains.",
                     failedDomains.Count, orderId,
-                    LogSanitizer.Strip(string.Join(", ", failedDomains.Select(f => $"{f.domain} ({f.reason})"))));
+                    LogSanitizer.Strip(string.Join(", ", failedDomains.Select(f => $"{DescribeInvalidDcvDomain(f.domain)} ({f.reason})"))));
             }
 
             _logger.LogInformation(
