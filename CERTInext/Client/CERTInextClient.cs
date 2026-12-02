@@ -1362,7 +1362,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             Logger.MethodEntry(LogLevel.Trace);
             EnsureV2Client();
             var req = await BuildV2RequestAsync(Constants.ApiV2.AuthMePath, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             ThrowOnV2Failure(resp, "auth/me");
             var result = DeserializeV2OrThrow<V2AuthMeResponse>(resp, "auth/me");
             Logger.MethodExit(LogLevel.Trace);
@@ -1444,7 +1444,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
                     ApplyLoggingRedaction(json, _config.LogSensitiveRequestData));
             req.AddJsonBody(json);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             sw.Stop();
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=POST, Path={Path}, HttpStatus={Status}, LatencyMs={Latency}",
@@ -1512,7 +1512,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             var req = await BuildV2RequestAsync(path, Method.Put, ct);
             var body = new V2SubmitCsrRequest { Csr = csrPem };
             req.AddJsonBody(JsonSerializer.Serialize(body, GetJsonOptions()));
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             ThrowOnV2Failure(resp, "V2 submit CSR");
             Logger.MethodExit(LogLevel.Trace);
         }
@@ -1527,7 +1527,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             EnsureV2Client();
             string path = BuildV2OrderPath(productFamilySlug, orderId);
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             if (resp.StatusCode == HttpStatusCode.NotFound)
             {
                 Logger.MethodExit(LogLevel.Trace);
@@ -1549,7 +1549,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             EnsureV2Client();
             string path = BuildV2OrderPath(productFamilySlug, orderId) + "/certificate";
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             if (resp.StatusCode == HttpStatusCode.NotFound)
             {
                 Logger.MethodExit(LogLevel.Trace);
@@ -1589,7 +1589,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             string path = BuildV2OrderPath(productFamilySlug, orderId) + "/revoke";
             var req = await BuildV2RequestAsync(path, Method.Post, ct, idempotencyKey);
             req.AddJsonBody(JsonSerializer.Serialize(request, GetJsonOptions()));
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             if (resp.StatusCode == HttpStatusCode.NotFound)
             {
                 // Compliance finding: a revoke denial must leave an audit trail (SOX/SOC2
@@ -1650,7 +1650,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             var req = await BuildV2RequestAsync(path, Method.Post, ct);
             req.AddJsonBody(JsonSerializer.Serialize(new V2AcceptAgreementRequest { Agreement = agreement }, GetJsonOptions()));
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             sw.Stop();
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=POST, Path={Path}, HttpStatus={Status}, LatencyMs={Latency}",
@@ -1684,7 +1684,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             if (body != null)
                 req.AddJsonBody(JsonSerializer.Serialize(body, GetJsonOptions()));
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             sw.Stop();
             Logger.LogInformation(
                 "CERTInext V2 API call: Method={Method}, Path={Path}, HttpStatus={Status}, LatencyMs={Latency}",
@@ -1747,7 +1747,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             var req = await BuildV2RequestAsync(path, Method.Post, ct, idempotencyKey);
             req.AddJsonBody(JsonSerializer.Serialize(new V2CancelOrderRequest { Reason = reason }, GetJsonOptions()));
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             sw.Stop();
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=POST, Path={Path}, HttpStatus={Status}, LatencyMs={Latency}",
@@ -1806,7 +1806,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             EnsureV2Client();
             string path = $"/api/certinext/v2/{familySlug}/{orderId}/dcv";
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=GET, Path={Path}, HttpStatus={Status}",
                 path, (int)resp.StatusCode);
@@ -1825,7 +1825,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             // Per-domain scope: returns a distinct token per SAN on a UCC order.
             string path = $"/api/certinext/v2/{familySlug}/{orderId}/dcv?domain=" + Uri.EscapeDataString(domain);
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=GET, Path={Path}, HttpStatus={Status}",
                 path, (int)resp.StatusCode);
@@ -1844,7 +1844,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             var req = await BuildV2RequestAsync(path, Method.Post, ct);
             var body = new V2DcvVerifyRequest { Domain = domain, Method = "dns-txt" };
             req.AddJsonBody(JsonSerializer.Serialize(body, GetJsonOptions()));
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=POST, Path={Path}, HttpStatus={Status}",
                 path, (int)resp.StatusCode);
@@ -1856,14 +1856,19 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
                     $"V2 DCV verification failed for order '{orderId}', domain '{domain}'. {detail}");
             }
 
-            // 204 No Content is a valid success — return an empty verified response
+            // Any other non-success (including status 0: timeout, refusal, cancellation, and an
+            // empty-body 401/403/429/5xx) must throw BEFORE the empty-body shortcut below, or it
+            // would be reported as VERIFIED with no failure logged.
+            ThrowOnV2Failure(resp, "V2 verify DCV");
+
+            // A 2xx with 204 No Content or an empty body is a valid success — return an empty
+            // verified response.
             if (resp.StatusCode == System.Net.HttpStatusCode.NoContent || string.IsNullOrWhiteSpace(resp.Content))
             {
                 Logger.MethodExit(LogLevel.Trace);
                 return new V2DcvVerifyResponse { OverallStatus = "VERIFIED" };
             }
 
-            ThrowOnV2Failure(resp, "V2 verify DCV");
             var result = DeserializeV2OrThrow<V2DcvVerifyResponse>(resp, "V2 verify DCV");
             Logger.MethodExit(LogLevel.Trace);
             return result;
@@ -1878,7 +1883,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             EnsureV2Client();
             string path = Constants.ApiV2.DomainsPath + "?search=" + Uri.EscapeDataString(domainName) + "&exactMatch=true";
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=GET, Path={Path}, HttpStatus={Status}",
                 Constants.ApiV2.DomainsPath, (int)resp.StatusCode);
@@ -1895,7 +1900,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             EnsureV2Client();
             string path = $"{Constants.ApiV2.DomainsPath}/{Uri.EscapeDataString(domainId)}/dcv";
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=GET, Path={Path}, HttpStatus={Status}",
                 path, (int)resp.StatusCode);
@@ -1916,7 +1921,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             req.AddJsonBody(JsonSerializer.Serialize(
                 new V2DomainDcvVerifyRequest { OptionId = string.IsNullOrWhiteSpace(optionId) ? null : optionId },
                 GetJsonOptions()));
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=POST, Path={Path}, HttpStatus={Status}",
                 path, (int)resp.StatusCode);
@@ -1972,7 +1977,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
                     ApplyLoggingRedaction(json, _config.LogSensitiveRequestData));
             req.AddJsonBody(json);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             sw.Stop();
             int status = (int)resp.StatusCode;
             Logger.LogInformation(
@@ -2108,7 +2113,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
                 path += "?groupNumber=" + Uri.EscapeDataString(_config.GroupNumber);
 
             var req = await BuildV2RequestAsync(path, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 API call: Method=GET, Path={Path}, HttpStatus={Status}",
                 Constants.ApiV2.CatalogProductsPath, (int)resp.StatusCode);
@@ -2158,7 +2163,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
                 var req = await BuildV2RequestAsync(query.ToString(), Method.Get, ct);
 
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var resp = await _httpV2.ExecuteAsync(req, ct);
+                var resp = await ExecuteV2Async(req, ct);
                 sw.Stop();
 
                 Logger.LogInformation(
@@ -2205,7 +2210,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             Logger.MethodEntry(LogLevel.Trace);
             EnsureV2Client();
             var req = await BuildV2RequestAsync(pathAndQuery, Method.Get, ct);
-            var resp = await _httpV2.ExecuteAsync(req, ct);
+            var resp = await ExecuteV2Async(req, ct);
             Logger.LogInformation(
                 "CERTInext V2 probe call: Method=GET, Path={Path}, HttpStatus={Status}",
                 pathAndQuery, (int)resp.StatusCode);
@@ -2566,6 +2571,22 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Client
             if (!string.IsNullOrEmpty(idempotencyKey))
                 req.AddHeader("Idempotency-Key", idempotencyKey);
             return req;
+        }
+
+        /// <summary>
+        /// Executes a V2 API request and surfaces a caller cancellation as
+        /// <see cref="OperationCanceledException"/>. The V2 RestClient is built with
+        /// <c>ThrowOnAnyError=false</c>, so RestSharp turns a cancelled <paramref name="ct"/> into a
+        /// non-throwing status-0 response; left unchecked that becomes a generic "HTTP 0" failure.
+        /// Mirrors the V1 <see cref="ExecuteWithRetryAsync"/> check: a successful response is
+        /// returned even if <paramref name="ct"/> flipped after the call completed.
+        /// </summary>
+        private async Task<RestResponse> ExecuteV2Async(RestRequest req, CancellationToken ct)
+        {
+            var resp = await _httpV2.ExecuteAsync(req, ct);
+            if (!resp.IsSuccessful)
+                ct.ThrowIfCancellationRequested();
+            return resp;
         }
 
         /// <summary>
