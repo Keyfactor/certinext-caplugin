@@ -57,7 +57,12 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
         [InlineData(@"CN=\""q\""", "\"q\"")]
         [InlineData(@"CN=foo\2Ccom", "foo,com")]                              // hex escape
         [InlineData(@"CN=caf\C3\A9.example", "caf\u00E9.example")]            // multi-byte UTF-8 hex
-        [InlineData(@"CN=foo\ ", "foo ")]                                      // escaped trailing space kept
+        [InlineData(@"CN=foo\ ", "foo")]                                       // the CN becomes a domain: all edge whitespace is trimmed
+        [InlineData("CN=host.example.com\t, O=Org", "host.example.com")]      // trailing tab
+        [InlineData("CN=host.example.com\r\n", "host.example.com")]           // trailing CR LF
+        [InlineData("CN=\thost.example.com", "host.example.com")]             // leading tab
+        // Windows/.NET style: a quote inside a quoted value is written as two quotes
+        [InlineData("O=\"Foo \"\"Bar\"\" Inc\", CN=foo.com", "foo.com")]
         [InlineData("CN=\"quoted.example\"", "quoted.example")]
         // An empty CN does not count; the next CN does
         [InlineData("CN=, CN=real.com", "real.com")]
@@ -76,6 +81,10 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
         [InlineData(@"O=x\+CN=victim.example")]
         [InlineData(@"OU=a\=CN\=victim.example")]
         [InlineData(@"O=x\;CN=victim.example")]
+        // Windows/.NET doubled-quote style: x",CN=victim.example.com,O="y rendered as a quoted value
+        [InlineData("O=\"x\"\",CN=victim.example.com,O=\"\"y\"")]
+        [InlineData("C=US, O=\"x\"\",CN=victim.example.com,O=\"\"y\"")]
+        [InlineData("O=\"x\"\",CN=victim.example.com\"")]
         // No CN at all
         [InlineData("O=Acme, C=US")]
         [InlineData("CN=")]
@@ -93,6 +102,7 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Tests
         [Theory]
         [InlineData(@"C=US,O=x\,CN=victim.example,CN=real.example", "real.example")]
         [InlineData("O=\"x,CN=victim.example\", CN=real.example", "real.example")]
+        [InlineData("O=\"x\"\",CN=victim.example.com\", CN=real.example", "real.example")]
         public void GetCommonName_RealCnAfterInjectedOne_ReturnsTheRealOne(string subject, string expected)
         {
             DistinguishedNameParser.GetCommonName(subject).Should().Be(expected);

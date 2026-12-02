@@ -36,7 +36,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Models
     {
         /// <summary>
         /// Returns the value of the first <c>CN</c> attribute (case-insensitive) with a non-blank value,
-        /// or <c>null</c> when there is none or <paramref name="subject"/> is null or blank.
+        /// with all leading and trailing whitespace removed (the old extractors trimmed every kind of
+        /// whitespace, and the value becomes a domain name), or <c>null</c> when there is none or
+        /// <paramref name="subject"/> is null or blank.
         /// </summary>
         internal static string GetCommonName(string subject)
         {
@@ -45,9 +47,9 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Models
             {
                 foreach (var (type, value) in Parse(subject))
                 {
-                    if (string.Equals(type, "CN", StringComparison.OrdinalIgnoreCase)
-                        && !string.IsNullOrWhiteSpace(value))
-                        return value;
+                    if (!string.Equals(type, "CN", StringComparison.OrdinalIgnoreCase)) continue;
+                    var trimmed = value?.Trim();
+                    if (!string.IsNullOrEmpty(trimmed)) return trimmed;
                 }
             }
             catch (Exception)
@@ -129,7 +131,22 @@ namespace Keyfactor.Extensions.CAPlugin.CERTInext.Models
                         i += 2;
                         continue;
                     }
-                    if (c == '"') { i++; break; }
+                    if (c == '"')
+                    {
+                        // The Windows/.NET X500DistinguishedName style writes a quote inside a quoted
+                        // value as two quotes. Treating "" as one literal quote keeps a crafted value
+                        // such as x",CN=victim.example.com,O="y inside the O value; ending the value at
+                        // the first quote would let the CN= that follows it be read as a real attribute.
+                        if (i + 1 < n && dn[i + 1] == '"')
+                        {
+                            FlushBytes();
+                            sb.Append('"');
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
                     FlushBytes();
                     sb.Append(c);
                     i++;
