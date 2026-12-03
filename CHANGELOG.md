@@ -2,21 +2,21 @@
 
 ## Breaking Changes
 - **Plugin 1.x and the CERTInext V1 API no longer work, because of changes CERTInext made to its API. Customers must upgrade to 2.0.0 and move every connector to the V2 API.** See Upgrade Notes for the V2 settings that differ from V1.
-- `UseV2Api` is optional and now defaults to `true`. A connector that doesn't set it, including every connector created under 1.x, runs on V2 after the upgrade, and its CA calls (sync, enroll, revoke) fail until it has a V2 `ApiUrl` (the bare host, without `/emSignHub-API/`), `OAuthClientId`, `OAuthClientSecret` and `SignerPlace`. Only `UseV2Api = false` selects the legacy V1 API.
-- AnyCA Gateway REST 25.5.x isn't supported; upgrade the gateway to 26.2.0 or later (Command 25.5 or later works with it). The plugin is built against `IAnyCAPlugin` 3.3.0 with DNS-01 DCV included, and the separate no-DCV build for 25.5.x is gone.
+- `UseV2Api` is optional and now defaults to `true`. A connector that doesn't set it, including every connector created under 1.x, runs on V2 after the upgrade, and its CA calls (sync, enroll, revoke) fail until it has a V2 `ApiUrl` (the bare host, without `/emSignHub-API/`), `OAuthClientId` and `OAuthClientSecret`. The connector can't be saved without `SignerPlace`, and SSL/TLS enrollment needs it. Only `UseV2Api = false` selects the legacy V1 API.
+- AnyCA Gateway REST 25.5.x isn't supported; upgrade the gateway to 26.2.0 or later (Command 25.5 or later works with it). The plugin is built against `IAnyCAPlugin` 3.3.0 with DNS-01 DCV included, and the separate no-DCV build for 25.5.x is no longer released.
 - `DcvEnabled` now defaults to `true`. Without a DNS provider plugin, orders needing validation stay pending; set it to `false` if you validate domains another way.
 - `ApiUrl` must use https (loopback hosts excepted). Connectors saved with an `http` `ApiUrl` fail to start until the URL is changed.
-- Synced certificates report the product name (for example `DV SSL`) as their `ProductID` instead of CERTInext's product code. Reports, scripts or templates keyed on the code see a different value.
-- The in-call pickup wait is capped at 75 s (was 180 s) and bounded by `EnrollmentCallBudgetSeconds` (default 50) measured from the start of `Enroll`. Connectors with a longer `PickupRetries` × `PickupDelay` return pending sooner, and the certificate arrives through sync.
+- Synchronized SSL/TLS certificates report the product name (for example `DV SSL`) as their `ProductID` instead of CERTInext's product code; a code the account's catalog can't name, such as a Private PKI product, keeps the code. Reports, scripts or templates keyed on the code see a different value.
+- The in-call pickup wait is capped at 75 s (was 180 s) and bounded by `EnrollmentCallBudgetSeconds` (default 50) measured from the start of `Enroll`. Connectors whose `PickupRetries` × `PickupDelay` wait doesn't fit in that budget, such as the default 55 s, return pending sooner, and the certificate arrives through sync.
 
 ## Features
 - feat(v2): CERTInext V2 REST API, selected by `UseV2Api` (optional, default `true`), authenticated with OAuth2 `client_credentials`.
-- feat(v2): Enroll, renew, reissue, revoke, and synchronize SSL/TLS and Private PKI products, selected with the `ProductFamily` and `ProductVariant` template parameters.
+- feat(v2): Enroll, renew, revoke, and synchronize SSL/TLS and Private PKI products, and reissue SSL/TLS certificates, selected with the `ProductFamily` and `ProductVariant` template parameters.
 - feat(v2): Multi-domain (UCC) and wildcard SSL/TLS enrollment, with extra SANs sent as `additionalDomains`. CERTInext picks the product from the variant and domains; a template's `ProductCode` overrides it.
 - feat(v2): SSL/TLS reissue through CERTInext's reissue endpoint. New setting `V2ReissueRevokePrevious` (default `false`) also revokes the previous certificate.
 - feat(v2): OV and EV orders check the organization's SSL.com validation first. New settings `SslComSubmitOrganization` (default `false`; enabling it accepts SSL.com's subscriber agreement on the organization's behalf) and `SslComAdminEmail`.
 - feat(v2): New OV template parameters `OrgRepresentativeName`, `OrgRepresentativeEmail`, `OrgRepresentativePhone`, `OrgRepresentativeDesignation` and `OrgRepresentativeEmployeeId` register a new Organization Representative on an order.
-- feat(v2): An order waiting at `pending-agreement` gets the Subscriber Agreement accepted with the connector's signer values.
+- feat(v2): An SSL/TLS order waiting at `pending-agreement` gets the Subscriber Agreement accepted with the signer values, during enrollment and during sync.
 - feat(dcv): DNS-01 domain validation for V2 SSL/TLS orders, including every SAN on a UCC order and domains validated by SSL.com.
 - feat(config): New setting `RequestorDesignation`.
 - feat(logging): Each time the gateway initializes the plugin, it logs the plugin's version, whether the build includes DCV support, and its target framework, even when initialization then fails.
@@ -27,23 +27,20 @@
 - fix(sync): An order cancelled or rejected at CERTInext that the gateway still holds as pending is now emitted once as failed (V1 and V2). Both syncs skip cancelled and rejected orders, so such an order used to stay pending in the gateway indefinitely. The sync asks the gateway for the order's status first: an order it doesn't hold is still skipped, so no row is created for every cancelled order in the account, and an issued or revoked row is never changed. The sync summary gains `FailedPropagated`.
 - fix(sync): Synced certificates now report the product name (for example `DV SSL`) as their `ProductID`, not CERTInext's product code (V1 and V2), so the gateway can match them to a configured template and Command imports them with one. The gateway matches `ProductID` exactly against the templates' product names, so a code such as `842` never matched, and certificates ordered outside Command arrived in Command with no template. The code is named through the account's own product catalog (code → product type → name), read once per sync pass; a code the catalog can't name, or a catalog that can't be read (one warning), keeps the code as before. The sync summary gains `ProductNames: Resolved=…, Unresolved=…`. This includes accounts that issue through SSL.com (product codes such as `1011`-`1020`). Certificates enrolled through Command keep the template Command recorded at enrollment.
 - fix(dcv): Wildcard TXT records are published at the base domain and shared with the apex.
-- fix(config): `ApiUrl` must use https (loopback hosts excepted), checked on save and at startup.
+- fix(config): `ApiUrl` must use https (loopback hosts excepted), checked at startup and when an enabled connector is saved.
 - fix(logging): Email addresses inside CA error text in logged response bodies (problem+json `detail`/`title`, `message`, V1 `errorMessage`) are masked unless `LogSensitiveRequestData` is on. Before, only the exception message was masked.
-- fix(logging): Log redaction no longer leaks the rest of a value after an escaped quote, CERTInext error text has email addresses masked unless `LogSensitiveRequestData` is on, and `mailto:` and userinfo are masked in URI SANs in enrollment logs (V1 and V2).
+- fix(logging): Log redaction no longer leaks the rest of a value after an escaped quote, and `mailto:` and userinfo are masked in URI SANs in enrollment logs (V1 and V2).
+- fix(logging): OAuth `access_token` and `refresh_token` values are redacted in logged payloads, regardless of `LogSensitiveRequestData`.
 - fix(dcv): A V2 DCV verify call that gets no response, or an empty 401, 403, 429 or 5xx, now fails with its usual error log instead of being reported as verified.
 - fix(dcv): V2 DCV checks each domain name CERTInext returns against the same FQDN allow-list V1 uses before publishing a TXT record, and skips an invalid one with an Error log.
 - fix(dcv): A V2 call cancelled by its caller now raises a cancellation instead of a generic "HTTP 0" error.
 - fix(enroll): The subject's CN is read with escaped and quoted separators honoured, so a DN value such as `O=x\,CN=other.example` can no longer become the order's primary domain.
 - fix(enroll): A Warning is logged when a requested `www.` SAN is left off a V2 order because `AutoSecureWww` is `0`.
 - fix(logging): The CSR subject DN is logged with email-shaped values masked unless `LogSensitiveRequestData` is on.
-- fix(logging): Logged values have every control character escaped, not only CR, LF and tab, and CA error text has them escaped even when `LogSensitiveRequestData` is on. The `contactTitle` field of the SSL.com validation response is redacted in Trace response dumps.
+- fix(logging): Logged SAN, subject and CA error values have every control character escaped, not only CR, LF and tab, and CA error text has them escaped even when `LogSensitiveRequestData` is on. The `contactTitle` field of the SSL.com validation response is redacted in Trace response dumps unless `LogSensitiveRequestData` is on.
 - fix(config): `DcvTxtRecordTemplate` must be a .NET format string that uses `{0}`, checked on save.
 - fix(config): `DcvTimeoutMinutes` (and `CERTINEXT_DCV_TIMEOUT_MINUTES`) is capped at 1440 and `V2SyncLookbackHours` at 87600. Larger values used to throw after the order was placed, or on every incremental sync.
 - fix(config): The startup log shows the effective DCV timeout and waits, with one Warning per `CERTINEXT_DCV_*` environment override or ignored value, and warns when `DcvPropagationDelaySeconds` is at or above `DcvTimeoutMinutes` x 60.
-
-## Chores
-- chore(compat): The plugin targets both `net8.0` and `net10.0`.
-- chore(v2): The V2 organization block's optional pre-vetting token serializes as the spec's `prevettingToken` (was `preVettingToken`). Nothing sets it yet, so requests are unchanged.
 
 ## Upgrade Notes
 
@@ -51,7 +48,7 @@
 - Orders placed under 1.x still sync after the switch to V2. Certificates that chain to eMudhra's emSign G1 root are losing browser trust (Chrome and Firefox for certificates logged after November 16, 2026; Apple for all of them from November 30, 2026); replace them by enrolling again through V2.
 - V2 connectors require `SignerPlace`, and V2 OV/EV orders require `OrganizationNumber`.
 - `DefaultProductCode` doesn't apply to V2 orders, and V2 sends `X-Product-Code` only when the template sets `ProductCode`. A template that needs a specific one of several matching catalog products must set `ProductCode`.
-- V2 `ProductVariant` is derived from the selected product when unset.
+- For SSL/TLS, V2 `ProductVariant` is derived from the selected product when unset. Private PKI templates must set it.
 - `SignerIp` (connector and template) is V1 only: V2 doesn't send `agreement.signerIp`, which the V2 spec's agreement schema doesn't define.
 - V2 renewals place a new order and don't revoke the original. V2 SSL/TLS reissues go through the reissue endpoint and produce derived order ids such as `1984857369R001`, which aren't numeric. Scripts or reports that assume numeric `CARequestID`s need updating. Set `V2ReissueRevokePrevious` to `true` if a reissue should revoke the previous certificate.
 - V2 revoke reasons CERTInext rejects are retried with a substitute (see Revocation Reason Codes in the README). `privilege-withdrawn`, which CERTInext no longer accepts for SSL/TLS, is sent first and falls back to `cessation-of-operation`.
@@ -59,10 +56,10 @@
 - On V2 accounts whose domains SSL.com validates, DCV publishes SSL.com's record name and value, not `DcvTxtRecordTemplate`. The DNS provider plugin must be able to write those names (for example `_pki-validation.<domain>`).
 
 ## Known Limitations
-- OV and OV UCC order placement under V2 can exceed the fixed 120s request timeout, and the order may still be created.
-- V1 `AuthMode=OAuth` isn't supported: the V1 API ignores the bearer token, so V1 needs an access key.
+- OV and OV UCC order placement under V2 can exceed the fixed 120s request timeout, and the order may still be created. The create call isn't retried, and the next synchronization imports the order.
+- Private PKI doesn't use SSL/TLS reissue (a reissue places a new order), ignores `V2InlineCsr`, and doesn't support the Document Signer family (`ProductFamily` `signature`): enrollment for it fails and places no order.
 - Without a template `ProductCode`, the product CERTInext resolves depends on the account's catalog. Where several products match a variant, CERTInext may pick one that rejects a client CSR. Set `ProductCode` on the template to choose the product.
-- On some accounts CERTInext rejects a request with a wildcard only in the SANs (CN `example.com`, SAN `*.example.com`) and no `ProductCode` with `EMS-1173 Invalid Additional Domain Names`. Set `ProductCode` on the template to the account's Wildcard UCC product code.
+- On some accounts CERTInext rejects a request with a wildcard only in the SANs (CN `example.com`, SAN `*.example.com`) and no `ProductCode` with `EMS-1173 Invalid Additional Domain Names`. Set `ProductCode` on the template to the account's Wildcard UCC product code. A CSR with no CN whose SANs are a name and its own wildcard (`example.com` and `*.example.com`) is sent with the wildcard as the order's domain and the plain name as an additional domain.
 - For domains validated by SSL.com, DCV can publish only SSL.com's `dns-txt` option, because the DNS provider interface publishes TXT records only; a domain offered only `dns-cname` or `http-url` stays pending.
 - Inline DCV during `Enroll` isn't bounded by `EnrollmentCallBudgetSeconds` (it has its own `DcvTimeoutMinutes`), so an enrollment that runs DCV inline can still outlast Command's Workflow Step Run Timeout (60 s by default). Command then records the enrollment as failed even though the order continues at CERTInext, and the certificate arrives through a later sync. Raise that Command setting if inline DCV is slow.
 
